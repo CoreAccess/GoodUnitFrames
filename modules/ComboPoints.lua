@@ -12,7 +12,13 @@ end
 local function visible(entry, shown)
     local row = entry.comboRow
     if not row then return end
-    if row.displayed ~= shown or row.layoutPrimary ~= row.primaryShown or row.layoutAux ~= row.auxShown then
+    local changed = row.displayed ~= shown or row.layoutPrimary ~= row.primaryShown or row.layoutAux ~= row.auxShown
+    if changed and not entry.configurationPreview and GUF.Restricted() then
+        local protected = row.IsProtected and row:IsProtected()
+        if GUF.Secret(protected) or protected then GUF.DeferRuntime("native-readiness"); return end
+    end
+    if changed then
+        if GUF.performance then GUF.performance.count("resource visibility") end
         row.displayed = shown
         row.layoutPrimary, row.layoutAux = row.primaryShown, row.auxShown
         row:SetShown(shown)
@@ -22,11 +28,13 @@ local function visible(entry, shown)
 end
 
 function GUF.RestoreComboPoints(entry)
+    entry.resourceKind, entry.resourceSource = nil, nil
     if entry.comboRow then
         local row = entry.comboRow
         row.primaryShown, row.auxShown, row.progress, row.ebonExpiration = false, false, nil, nil
         row.nativeMainReady, row.nativeAuxReady = false, false
-        row:SetScript("OnUpdate", nil)
+        row.lastPoints = nil
+        if row.animating then row:SetScript("OnUpdate", nil); row.animating = nil end
     end
     visible(entry, false)
     GUF.UpdateNativeResourceOwnership(entry, false)
@@ -41,7 +49,8 @@ function GUF.ResetTargetResources()
     if entry.segmentedCapacitySource == "target" then
         entry.segmentedCapacity, entry.segmentedCapacityKey, entry.segmentedCapacitySource = nil, nil, nil
     end
-    GUF.RestoreComboPoints(entry)
+    -- The queued target refresh resolves the latest unit. Keep the existing
+    -- geometry and native lease until the new visibility is known.
 end
 
 local function prepare(entry, maximum, kind)
@@ -63,9 +72,9 @@ local function prepare(entry, maximum, kind)
             row.aux.fill:SetPoint("TOPLEFT", 0, -1); row.aux.fill:SetPoint("BOTTOMRIGHT")
             row.aux:Hide()
             row.animate = function()
-                if entry.comboRow ~= row then row:SetScript("OnUpdate", nil); return end
+                if entry.comboRow ~= row then row:SetScript("OnUpdate", nil); row.animating = nil; return end
                 GUF.AnimateRetailResourceRow(entry, row)
-                if not GUF.ResourceRowNeedsAnimation(row) then row:SetScript("OnUpdate", nil) end
+                if not GUF.ResourceRowNeedsAnimation(row) then row:SetScript("OnUpdate", nil); row.animating = nil end
             end
         end
         row:Hide()
@@ -83,7 +92,8 @@ local function prepare(entry, maximum, kind)
         return
     end
     row.kind = kind or "combo"
-    row.currentColor = nil
+    row.currentColor, row.lastPoints = nil, nil
+    if GUF.performance then GUF.performance.count("resource layout") end
     local cfg = GUF.PresentationFrameSettings(entry).indicators.resource
     local scale = state.scale
     local effectiveScale = row:GetEffectiveScale()
@@ -170,7 +180,11 @@ function GUF.ComboAuraBounds(entry)
         GUF.DeferRuntime("native-readiness")
         return row.bounds
     end
-    row:ClearAllPoints(); row:SetPoint("TOPLEFT", entry.frame, "TOPLEFT", row.baseX, row.baseY)
+    -- An integrated row is already anchored by its layout. Bounds queries
+    -- must not invalidate that geometry when a cast or aura is refreshed.
+    if not row.integrated then
+        row:ClearAllPoints(); row:SetPoint("TOPLEFT", entry.frame, "TOPLEFT", row.baseX, row.baseY)
+    end
     local stack = row.integrated and GUF.Presentation.Role(entry, "resourceBounds")
     local rect
     if stack then
@@ -205,11 +219,13 @@ function GUF.LayoutComboPoints(entry)
     GUF.UpdateComboPoints(entry)
 end
 
-function GUF.UpdateComboPoints(entry)
-    local kind, source = GUF.SegmentedResourceSource(entry.unit)
+function GUF.UpdateComboPoints(entry, kind, source, reuse)
+    if not kind then kind, source = GUF.SegmentedResourceSource(entry.unit) end
     if not kind then GUF.RestoreComboPoints(entry); return end
     if entry.configurationPreview or not GUF.Presentation.Role(entry, "resources") then return end
-    local maximum = GUF.SegmentedResourceCapacity(false, entry)
+    entry.resourceKind, entry.resourceSource = kind, source
+    if GUF.performance then GUF.performance.count("resource reads") end
+    local maximum = GUF.SegmentedResourceCapacity(false, entry, false, kind, source, reuse)
     local row = entry.comboRow
     -- Late spec detection can occur after the initial layout skipped this row.
     -- Recover a missing row too; prepare defers creation under restrictions.
@@ -270,7 +286,25 @@ function GUF.UpdateComboPoints(entry)
     end
     GUF.UpdateNativeResourceOwnership(entry, ready or auxReady)
     if ready then
-        for i = 1, maximum do
+        -- Each segment clamps the same amount to [i-1, i]. Only the
+        -- segments between two public amounts can have a different fill.
+        -- Never cache, compare or perform arithmetic on opaque amounts.
+        local first, last = 1, maximum
+        local previous = row.lastPoints
+        row.lastPoints = nil
+        if kind ~= "runes" and kind ~= "essence" and not (retail and retail.meter) and number(points) then
+            row.lastPoints = points
+            if previous == points then last = 0
+            elseif previous then
+                first = math.max(1, math.floor(math.min(previous, points)) + 1)
+                last = math.min(maximum, math.ceil(math.max(previous, points)))
+            end
+        end
+        if GUF.performance and first <= last then
+            GUF.performance.count("resource updates")
+            GUF.performance.count("segment writes", last - first + 1)
+        end
+        for i = first, last do
             local fill = row.slots[i].fill
             if retail and retail.meter then fill:SetMinMaxValues(0, sample.maximum); fill:SetValue(points)
             elseif kind == "runes" then
@@ -278,14 +312,50 @@ function GUF.UpdateComboPoints(entry)
                 fill:SetValue(value)
             else fill:SetValue(points) end
         end
-    end
+    elseif row then row.lastPoints = nil end
     visible(entry, not not (shown or auxShown))
-    if row and row.aux then row.aux:SetShown(row.auxShown) end
-    if row then
-        GUF.AnimateRetailResourceRow(entry, row)
-        row:SetScript("OnUpdate", GUF.ResourceRowNeedsAnimation(row) and row.animate or nil)
+    if row and row.animate then
+        local animate = GUF.ResourceRowNeedsAnimation(row)
+        if animate ~= (row.animating == true) then
+            row.animating = animate
+            row:SetScript("OnUpdate", animate and row.animate or nil)
+        end
     end
-    GUF.ComboAuraBounds(entry)
+end
+
+-- Bursts of FREQUENT, UPDATE and COMBO_TARGET_CHANGED can describe a single
+-- change. Resolve the current source at dispatch, never a captured target.
+local resourceTokens = {
+    COMBO_POINTS = "combo", SOUL_SHARDS = "shards", RUNES = "runes",
+    HOLY_POWER = "holy", CHI = "chi", ARCANE_CHARGES = "arcane",
+    ESSENCE = "essence", MANA = "shadowmana", STAGGER = "stagger",
+}
+
+local function queueResource(entry, sourceUnit, expected, amount)
+    if not entry or not entry.initialized then return end
+    -- Only the last public routing decision is cached. Identity, form, spec
+    -- and display changes always request a fresh source and capacity.
+    local kind, source = entry.resourceKind, entry.resourceSource
+    if not kind then
+        if amount or not GUF.Presentation.Role(entry, "resources") then return end
+        kind, source = GUF.SegmentedResourceSource(entry.unit)
+    end
+    if sourceUnit and source ~= sourceUnit then return end
+    if expected == "aura" then
+        if kind ~= "fragments" and kind ~= "stagger" and kind ~= "maelstrom" and kind ~= "essence" then return end
+    elseif expected and kind ~= expected then return end
+    if not kind and not entry.comboRow then return end
+    GUF.QueueUnitRefresh(entry, amount and "resourceAmount" or "resources")
+end
+
+function GUF.ResourceEvent(unit, token, maximum)
+    if unit ~= "player" and unit ~= "target" then return end
+    local expected = token and resourceTokens[token]
+    if token == "AURA" then expected = "aura" end
+    if token and not expected then return end
+    if not GUF.isRetail and expected and expected ~= "combo" and expected ~= "shards" then return end
+    if unit == "player" then queueResource(GUF.frames.player, unit, expected, not maximum) end
+    queueResource(GUF.frames.target, unit, expected, not maximum)
 end
 
 function GUF.PreviewComboPoints(entry, shown)
@@ -404,7 +474,7 @@ function GUF.ShowResourceReport()
 end
 
 -- Animation uses only cached public timing. Resource queries remain on existing
--- events/quarter-second state updates; hidden specimens never drive live state.
+-- resource events. Hidden specimens never drive live state.
 function GUF.AnimateRetailResourceRow(entry, row)
     if entry.configurationPreview or not row.displayed then return end
     local now, progress = GetTime(), row.progress

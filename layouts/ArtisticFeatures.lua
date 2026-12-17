@@ -43,11 +43,16 @@ function GUF.PositionArtisticThreat(entry, frame)
     local state = entry.artisticLayout
     local geometry = state.threatGeometry
     if not geometry then return end
+    -- Geometry is replaced by the layout pass. Threat events only change
+    -- visibility, percentage and tint while this binding remains current.
+    local level = state.nameStrip:GetFrameLevel()
+    if not publicNumber(level) then return end
+    if frame.boundGeometry == geometry and frame.boundLevel == level then return true end
     local scale = geometry.scale
     local edge = math.min(3 * scale, geometry.height / 3)
     -- Like Health/Power, the backing continues underneath the circular face.
     -- Keep the entire meter behind the portrait and its painted surround.
-    frame:SetFrameLevel(state.nameStrip:GetFrameLevel() + 1)
+    frame:SetFrameLevel(level + 1)
     frame:ClearAllPoints()
     frame:SetPoint("TOPLEFT", entry.frame, "TOPLEFT", geometry.left, geometry.top)
     frame:SetSize(geometry.width, geometry.height)
@@ -62,6 +67,7 @@ function GUF.PositionArtisticThreat(entry, frame)
     frame.leftBorder:SetWidth(edge)
     GUF.PaintBlizzardStackSlice(frame.leftBorder, "target", 2, 1)
     GUF.StyleThreatText(entry, frame, geometry.textWidth, geometry.height, scale)
+    frame.boundGeometry, frame.boundLevel = geometry, level
     return true
 end
 
@@ -92,19 +98,8 @@ function GUF.RenderArtisticThreatSample(entry, previewShown)
     if not frame then
         frame = GUF.CreateArtisticThreatPlaque(entry.frame)
         state.threatPreview = frame
-        local handle = GUF.Runtime.CreateFrame("Frame", nil, frame)
-        handle.goodUnitFramesOwned = true
-        handle:SetAllPoints(frame)
-        frame.dragHandle = handle
-        -- This section is fixed to the Name row; the legacy drag offset is dormant.
-        handle:EnableMouse(false)
-        handle:SetScript("OnHide", function(self)
-            self:SetScript("OnUpdate", nil)
-            self.drag = nil
-        end)
     end
     GUF.PositionArtisticThreat(entry, frame)
-    frame.dragHandle:SetFrameLevel(frame:GetFrameLevel() + 2)
     frame.text:SetText("100%")
     frame.background:SetVertexColor(.78, .10, .10, cfg.alpha)
     local show = entry.optionsPreview and ((cfg.enabled and entry.previewCombat) or entry.configurationShowAll) or not entry.optionsPreview and (cfg.enabled or GUF.configurationShowAll)

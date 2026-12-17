@@ -99,7 +99,7 @@ end
 
 function GUF.CreateFrameSpecimen(unit, parent, style)
     if not GUF.IsManagedUnit(unit) then return end
-    style = style or GUF.db.general.frameStyle
+    style = style or GUF.UnitLayout(unit)
     local definition = GUF.Layouts.Get(style)
     if not definition then return end
     return definition.presentation.createSample(unit, parent)
@@ -109,7 +109,8 @@ function GUF.RenderFrameSpecimen(entry, native, options)
     options = options or {}
     local style = options.style or entry.specimenStyle
     if style ~= entry.specimenStyle then error("A specimen cannot change its registered layout.") end
-    local source = options.settings or GUF.Settings.GetLayout(GUF.db, style)
+    local source = options.settings or (entry.unit == "pet" and style == GUF.UnitLayout("pet") and GUF.db)
+        or GUF.Settings.GetLayout(GUF.db, style)
     -- Inactive layout snapshots deliberately contain no General table. Build a
     -- private presentation snapshot; never stamp advertised style into storage.
     local settings = { general = GUF.Copy(GUF.db.general), frames = GUF.Copy(source.frames),

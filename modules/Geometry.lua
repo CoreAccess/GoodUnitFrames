@@ -6,7 +6,7 @@ end
 
 function GUF.FrameDimension(unit, dimension)
     local entry = GUF.frames[unit]
-    local definition = GUF.Layouts.Get(GUF.db.general.frameStyle)
+    local definition = GUF.Layouts.Get(GUF.UnitLayout(unit))
     local dimensions = definition and definition.presentation.dimensions
     if dimensions then
         local settings = GUF.Runtime.Settings("layout", unit)
@@ -56,6 +56,7 @@ end
 
 function GUF.BeginEditMode()
     GUF.editing = true
+    GUF.UpdateFading(0)
     GUF.BeginFrameScaleEdit()
     GUF.editModeSession = {}
     GUF.editModeAnchors, GUF.editModeSavedUnits = {}, {}
@@ -97,6 +98,8 @@ function GUF.EndEditMode()
         GUF.EndFrameScaleEdit()
         GUF.editing = nil
         GUF.RequestApply(nil, nil, "edit-mode")
+        GUF.Updates.Wake(true)
+        GUF.UpdateConfigurationButton()
     end)
 end
 
@@ -256,8 +259,20 @@ function GUF.CaptureSize(entry)
         if other and other.frame ~= entry.frame then excluded[other.frame] = true end
     end
     for _, region in pairs(entry.regions.resource) do excluded[region] = true end
+    -- Effect controllers animate their own children. These transient
+    -- dimensions are never part of a frame's restorable layout.
+    for _, region in pairs({ entry.power and entry.power.FeedbackFrame,
+        entry.power and entry.power.FullPowerFrame, entry.power and entry.power.Spark,
+        entry.power and entry.power.ManaCostPredictionBar,
+        entry.health and entry.health.AnimatedLossBar, entry.health and entry.health.HealthBarAnimatedLoss,
+        entry.health and entry.health.FeedbackFrame }) do excluded[region] = true end
+    if entry.unit == "player" then
+        local loss = GUF.Client.ResolvePlayerHealthLoss(entry)
+        if loss then excluded[loss] = true end
+    end
     local function capture(region)
-        if GUF.IsUnmanagedUnitFrame(region) or excluded[region] or region.goodUnitFramesOwned or not region.GetNumPoints then return end
+        if GUF.IsOtherUnitFrame(region, entry.frame) or GUF.Client.IsComboController(region)
+            or excluded[region] or region.goodUnitFramesOwned or not region.GetNumPoints then return end
         -- Native managed aura containers may be unnamed Frames, not AuraContainers.
         if region.GetAuraContainer then
             local container = region:GetAuraContainer()
@@ -283,6 +298,7 @@ function GUF.CaptureSize(entry)
         if state.hasSize then state.width, state.height = region:GetWidth(), region:GetHeight() end
         entry.sizeRegions[#entry.sizeRegions + 1] = state
         GUF.NativeProperties.Track(region, "nativeSize", entry, state)
+        local function skipOwnedWrite() return addonWriting(entry, region) end
         local function refresh()
             -- Reapply trusted Artistic bar bounds within the native write's call,
             -- before a frame paints with Blizzard's default half-width/height.
@@ -296,7 +312,6 @@ function GUF.CaptureSize(entry)
             for _, method in ipairs({ "SetWidth", "SetHeight", "SetSize" }) do
                 local setter = method
                 GUF.NativeProperties.Hook("Geometry:1", region, setter, function(_, width, height)
-                    if addonWriting(entry, region) then return end
                     if setter == "SetHeight" then state.height = width
                     elseif setter == "SetWidth" then state.width = width
                     else state.width, state.height = width, height end
@@ -305,15 +320,14 @@ function GUF.CaptureSize(entry)
                         if GUF.Layouts.RefreshNativeGeometry(entry, region, state) then return end
                         if entry.sizeOwned then GUF.QueueRecovery("native-root-size", entry) end
                     else refresh() end
-                end)
+                end, skipOwnedWrite)
             end
         end
         if region ~= entry.frame then
             GUF.NativeProperties.Hook("Geometry:2", region, "ClearAllPoints", function()
-                if not addonWriting(entry, region) then state.points = {}; state.pointsReadable = true end
-            end)
+                state.points = {}; state.pointsReadable = true
+            end, skipOwnedWrite)
             GUF.NativeProperties.Hook("Geometry:3", region, "SetPoint", function(_, anchor)
-                if addonWriting(entry, region) then return end
                 local current = GUF.ReadPoints(region)
                 if not current or GUF.Secret(anchor) then state.pointsReadable = false; return end
                 if state.pointsReadable == false then state.points = current end
@@ -328,14 +342,13 @@ function GUF.CaptureSize(entry)
                     end
                 end
                 refresh()
-            end)
+            end, skipOwnedWrite)
             GUF.NativeProperties.Hook("Geometry:4", region, "SetAllPoints", function()
-                if addonWriting(entry, region) then return end
                 local current = GUF.ReadPoints(region)
                 if not current then state.pointsReadable = false; return end
                 state.points, state.pointsReadable = current, true
                 refresh()
-            end)
+            end, skipOwnedWrite)
         end
         if region.GetRegions then for _, child in pairs({ region:GetRegions() }) do capture(child) end end
         if region.GetChildren then for _, child in pairs({ region:GetChildren() }) do capture(child) end end

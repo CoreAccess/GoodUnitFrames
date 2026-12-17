@@ -12,7 +12,7 @@ Settings.scopes = {
     hideBlizzard = { scope = "layout", default = "layout-factory", reset = "layout-factory",
         copy = "profile", migration = "PrepareLayout", domains = { "visibility", "auras" } },
     frames = { scope = "layout-unit", default = "layout-factory", reset = "layout-factory",
-        copy = "unit-rules", migration = "PrepareLayout", dormant = { "pet", "targettarget" } },
+        copy = "unit-rules", migration = "PrepareLayout", dormant = { "targettarget" } },
 }
 
 local function group(path, domains, capability, unit, copy)
@@ -182,9 +182,11 @@ end
 
 function Settings.CopyUnit(profile, source, destination)
     if not GUF.IsManagedUnit(source) or not GUF.IsManagedUnit(destination) or source == destination then return end
+    if GUF.UnitLayout(source, profile) ~= GUF.UnitLayout(destination, profile) then return end
     local previous, origin = profile.frames[destination], profile.frames[source]
     if not previous or not origin then return end
     local copied = GUF.Copy(origin)
+    copied.petAppearanceVersion = destination == "pet" and 1 or nil
     for _, definition in ipairs(groups) do
         if definition.copy == "retain" and definition.scope == "layout-unit" then
             local path, root = definition.path, copied
@@ -201,7 +203,8 @@ end
 
 function Settings.ResetUnit(profile, unit)
     if not GUF.IsManagedUnit(unit) then return end
-    local defaults = GUF.GetLayoutDefaults(profile.general.frameStyle)
-    profile.frames[unit] = GUF.Copy(defaults.frames[unit])
+    local defaults = GUF.GetLayoutDefaults(GUF.UnitLayout(unit, profile))
+    profile.frames[unit] = unit == "pet" and Settings.PreparePet(nil, GUF.UnitLayout(unit, profile), profile.version)
+        or GUF.Copy(defaults.frames[unit])
     if unit == "target" then profile.threat = GUF.Copy(defaults.threat) end
 end

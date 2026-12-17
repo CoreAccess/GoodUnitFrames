@@ -5,11 +5,13 @@ local Runtime = GUF.Runtime
 -- drivers. Pure selectors and synthetic specimen renderers remain ordinary
 -- functions; their explicit config arguments keep their existing semantics.
 Runtime.Wrap("layout", { "UpdateArtisticState", "UpdateArtisticPortrait", "UpdateArtisticPortraitArtwork",
-    "SyncArtisticRenderedBar", "SyncArtisticPowerLayout", "RefreshArtisticBarPresentation",
+    "SyncArtisticRenderedBar", "SyncArtisticPowerLayout",
     "RestoreArtisticBarGeometry", "RestoreArtisticPlayerNameAnchor", "LayoutArtisticRenderedLayers",
     "LayoutArtisticResources", "UpdateArtisticResources", "UpdateComboPoints", "LayoutTargetComboStack",
     "UpdateAutomaticIndicators", "AnimateRetailResourceRow" })
 Runtime.Wrap("layout", { "UpdateFlatState", "SyncFlatBar", "LayoutFlatResources", "RefreshFlatNativeGeometry" })
+Runtime.Wrap("layout", { "UpdateBlizzardPetState", "SyncBlizzardPetBar" })
+Runtime.Wrap("text", { "RefreshBlizzardPetName" })
 Runtime.Wrap("text", { "RefreshFlatName" })
 Runtime.Wrap("colors", { "UpdateColors" })
 Runtime.Wrap("bars", { "ApplyBars" })

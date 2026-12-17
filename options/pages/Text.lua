@@ -6,7 +6,7 @@ local alignments = { { "LEFT", "Left" }, { "CENTER", "Center" }, { "RIGHT", "Rig
 UI.RegisterPage("text", "Text", function(builder, unit, window)
     local category = window.textCategory
     if category == "level" then
-        if GUF.db.general.frameStyle ~= "blizzard" or (unit ~= "player" and unit ~= "target") then return end
+        if GUF.UnitLayout(unit) ~= "blizzard" or not GUF.IsManagedUnit(unit) then return end
         builder.Group("Position")
         builder.Slider("X offset", -200, 200, 1, false, "text", "level", "x")
         builder.Slider("Y offset", -200, 200, 1, false, "text", "level", "y")

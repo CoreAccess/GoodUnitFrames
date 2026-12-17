@@ -58,8 +58,11 @@ function GUF.ApplyArtwork(entry)
             local settings = cfg.indicators[key]
             local alpha = settings and settings.alpha
             -- Multiply native opacity so inactive combat/resting artwork stays invisible.
-            if nativeOnly then leaseAlpha(region, nil)
-            elseif key == "resource" and GUF.OwnsNativeComboPoints(region) then leaseAlpha(region, 0)
+            local combo = key == "resource" and GUF.Client.IsComboController(region)
+            if nativeOnly or combo then leaseAlpha(region, nil)
+            -- ComboPoints holds its own absolute lease. A second hide here
+            -- would survive a mid-combat release to the native controller.
+            elseif key == "resource" and GUF.OwnsNativeComboPoints(region) then leaseAlpha(region, nil)
             else leaseAlpha(region, hidden and 0 or alpha, not hidden) end
             if settings then
                 if nativeOnly and key == "level" and region.GetFont then
@@ -67,7 +70,7 @@ function GUF.ApplyArtwork(entry)
                     -- and Blizzard's level/visibility controller stay in place.
                     local text = cfg.text.level
                     GUF.TransformRegion(region, { scale = 1, x = text.x, y = text.y }, not text.nativeStyle)
-                elseif key ~= "resource" or not GUF.ArtisticOwnsResource(entry, region) then
+                elseif not combo and (key ~= "resource" or not GUF.ArtisticOwnsResource(entry, region)) then
                     GUF.TransformRegion(region, settings, not nativeOnly)
                 end
             end

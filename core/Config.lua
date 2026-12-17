@@ -3,18 +3,41 @@ local addonName, GUF = ...
 _G.GoodUnitFrames = GUF
 GUF.name = addonName
 GUF.title = "Good Unit Frames"
-GUF.version = "1.1.1"
+GUF.version = "1.1.2"
 -- Transitional aliases keep existing features on the extracted client rules.
 GUF.clientInterface = GUF.Client.interface
 GUF.isForever = GUF.Client.isForever
 GUF.isRetail = GUF.Client.isRetail
-GUF.order = { "player", "target" }
--- Keep dormant configuration defaults for future support; only order is live.
+GUF.order = { "player", "target", "pet" }
+-- Keep Target of Target configuration dormant; only order is live.
 local storedUnitOrder = { "player", "target", "targettarget", "pet" }
 GUF.labels = { player = "Player", target = "Target", targettarget = "Target of Target", pet = "Pet" }
 GUF.frames = {}
 function GUF.IsManagedUnit(unit)
-    return not GUF.Secret(unit) and (unit == "player" or unit == "target")
+    return not GUF.Secret(unit) and (unit == "player" or unit == "target" or unit == "pet")
+end
+-- Pet is the sole independent layout selection. Player and Target retain the
+-- profile's shared layout; no other unit gains a style override.
+function GUF.UnitLayout(unit, profile)
+    profile = profile or GUF.db
+    local general = profile and profile.general or {}
+    return unit == "pet" and (general.petFrameStyle or "blizzard") or general.frameStyle or "blizzard"
+end
+
+local petSettings = setmetatable({}, { __mode = "k" })
+function GUF.UnitSettings(settings, unit)
+    if unit ~= "pet" then return settings end
+    local style = GUF.UnitLayout(unit, settings)
+    if settings.general and settings.general.frameStyle == style then return settings end
+    local view = petSettings[settings]
+    if not view or view.general.frameStyle ~= style then
+        view = { general = GUF.Copy(settings.general or {}), frames = settings.frames,
+            threat = settings.threat, hideBlizzard = settings.hideBlizzard }
+        view.general.frameStyle = style
+        petSettings[settings] = view
+    end
+    view.frames, view.threat, view.hideBlizzard = settings.frames, settings.threat, settings.hideBlizzard
+    return view
 end
 function GUF.CanResizeFrames()
     local style = GUF.db.general.frameStyle
@@ -380,7 +403,10 @@ function GUF.NormalizeTextEditors(frames)
                             for key, value in pairs(GUF.DefaultTextField(kind, side, "")) do
                                 if field[key] == nil then field[key] = GUF.Copy(value) end
                             end
-                            if hidden then field.expression = "" end
+                            if hidden then
+                                field.expression = ""
+                                if type(field.parts) == "table" and #field.parts > 0 then field.hidden = true end
+                            end
                             if type(field.expression) ~= "string" then field.expression = "" end
                             if field.customFont ~= true or type(field.font) ~= "string" or field.font == "" then field.font = options.font end
                             if field.customColor ~= true or type(field.color) ~= "table" then field.color = GUF.Copy(options.color or { 1, 1, 1 }) end
@@ -436,10 +462,14 @@ local function requestApply(retry, change, source)
         if GUF.updateQueued then GUF.Updates.stats.coalesced = GUF.Updates.stats.coalesced + 1 end
         GUF.Updates.stats.queued = GUF.Updates.stats.queued + 1
         GUF.updateQueued = request
+        GUF.Updates.Wake()
         return
     end
     GUF.updateQueued = nil
     local targeted, fullReason = GUF.Updates.CanApply(request)
+    -- Only a fresh, uninterrupted apply can reuse this call's immutable
+    -- color settings. Edit Mode can still write positions at the gate.
+    local fresh = not retry and not GUF.editPositionUnits and request
     if GUF.editing or GUF.Restricted() or not GUF.SyncEditModePositions() then
         -- End caps are decorative textures; their visibility also applies in Edit Mode.
         GUF.ApplyBlizzardEndCaps()
@@ -457,13 +487,20 @@ local function requestApply(retry, change, source)
         transitions.Defer(request, "layout-commit")
         return
     end
+    if layoutChanged then
+        -- A Pet-only switch keeps the shared layout ID. Retire the pre-commit
+        -- color/fading/scale snapshots just as a shared-layout switch does.
+        request.phase = "ready"
+    end
     -- A discarded/revalidated selection may differ from the queued intent.
     request = transitions.Request(GUF.db, GUF.db.general.frameStyle, true, nil, request.source)
     GUF.BindBlizzardEndCaps(request)
     request.phase, request.reason = "applying", nil
     GUF.Updates.TakeRecovery(request)
     GUF.pending = nil
-    if not GUF.Runtime.Capture(request) then GUF.QueueRecovery("request-capture"); return end
+    if not GUF.Runtime.Capture(request, request == fresh and not layoutChanged) then
+        GUF.QueueRecovery("request-capture"); return
+    end
     if targeted and not layoutChanged then
         if not GUF.Updates.Apply(request) then
             request.updates.full, request.updates.fullReason = true, "targeted-incomplete"

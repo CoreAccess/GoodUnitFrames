@@ -149,7 +149,7 @@ end
 -- They only queue RequestApply's existing guarded tick, never attach a view.
 function Layouts.NeedsLiveApply(entry)
     local lifecycle = entry and entry.layoutLifecycle
-    return lifecycle ~= nil and GUF.db ~= nil and lifecycle.layout == GUF.db.general.frameStyle
+    return lifecycle ~= nil and GUF.db ~= nil and lifecycle.layout == GUF.UnitLayout(entry.unit)
         and (lifecycle.applyStatus == "deferred" or lifecycle.applyStatus == "unavailable")
 end
 

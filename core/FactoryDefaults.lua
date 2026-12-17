@@ -5690,7 +5690,7 @@ local blizzardPreset = {
 local function layoutDefaults(base, settings)
     local layout = { version = settings.version, frames = GUF.Copy(base.frames),
         threat = GUF.Copy(settings.threat), hideBlizzard = GUF.Copy(settings.hideBlizzard) }
-    for _, unit in ipairs(GUF.order) do layout.frames[unit] = GUF.Copy(settings.frames[unit]) end
+    for _, unit in ipairs({ "player", "target" }) do layout.frames[unit] = GUF.Copy(settings.frames[unit]) end
     return layout
 end
 
@@ -5698,7 +5698,8 @@ end
 -- Profile creation and explicit Reset copy this template, never share it.
 GUF.factoryDefaults = GUF.Copy(GUF.defaults)
 GUF.factoryDefaults.general = GUF.Copy(preset.general)
-for _, unit in ipairs(GUF.order) do GUF.factoryDefaults.frames[unit] = GUF.Copy(preset.frames[unit]) end
+for _, unit in ipairs({ "player", "target" }) do GUF.factoryDefaults.frames[unit] = GUF.Copy(preset.frames[unit]) end
+GUF.factoryDefaults.general.petFrameStyle = "blizzard"
 GUF.factoryDefaults.threat = GUF.Copy(preset.threat)
 GUF.factoryDefaults.hideBlizzard = GUF.Copy(preset.hideBlizzard)
 GUF.factoryLayoutDefaults = {
@@ -5706,3 +5707,15 @@ GUF.factoryLayoutDefaults = {
     blizzard = layoutDefaults(GUF.defaults, blizzardPreset),
     flat = layoutDefaults(GUF.defaults, flatPreset),
 }
+
+-- All three Pet styles start from their corresponding full Player appearance.
+-- Unit identity, placement, aura enablement and gameplay resources stay Pet's.
+for _, layout in pairs(GUF.factoryLayoutDefaults) do
+    local previous = layout.frames.pet
+    local pet = GUF.Copy(layout.frames.player)
+    for _, key in ipairs({ "scale", "position", "auras", "fading", "combatText" }) do pet[key] = GUF.Copy(previous[key]) end
+    pet.nameDisplay, pet.text.threat, pet.text.rank = nil, nil, nil
+    pet.petAppearanceVersion = 1
+    layout.frames.pet = pet
+end
+GUF.factoryDefaults.frames.pet = GUF.Copy(GUF.factoryLayoutDefaults.blizzard.frames.pet)

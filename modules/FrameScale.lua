@@ -4,6 +4,25 @@ local function number(value)
     return not GUF.Secret(value) and type(value) == "number" and value == value and math.abs(value) ~= math.huge
 end
 
+local function petParentScale(entry, independent)
+    local frame = entry.frame
+    if entry.unit ~= "pet" or type(frame.SetIgnoreParentScale) ~= "function"
+        or type(frame.IsIgnoringParentScale) ~= "function" then return false end
+    local ignored = frame:IsIgnoringParentScale()
+    if GUF.Secret(ignored) or type(ignored) ~= "boolean" then return end
+    if entry.original.ignoreParentScale == nil then entry.original.ignoreParentScale = ignored end
+    -- Pet is a child of PlayerFrame. A native level/layout refresh can change
+    -- that parent's scale in combat, while our secure-root repair must wait.
+    -- Configure independent styles outside combat so the engine maintains the
+    -- Pet's absolute scale without any protected writes during the fight.
+    local desired = independent or entry.original.ignoreParentScale
+    if ignored ~= desired then
+        GUF.NativeProperties.Track(frame, "rootScaleMode", entry, entry)
+        frame:SetIgnoreParentScale(desired)
+    end
+    return desired
+end
+
 -- Read display percentages, not Edit Mode's encoded setting values. Some
 -- compact units have no native size control and keep the addon control alone.
 local function nativeSetting(entry)
@@ -39,7 +58,7 @@ local function limits(entry, policy)
 end
 
 function GUF.FrameScaleLimits(unit)
-    return limits(GUF.frames[unit], GUF.Layouts.ScalePolicy(GUF.db.general.frameStyle))
+    return limits(GUF.frames[unit], GUF.Layouts.ScalePolicy(GUF.UnitLayout(unit)))
 end
 
 -- Capture only public scale inputs, once after layout commit and before either
@@ -49,8 +68,8 @@ function GUF.CaptureFrameScaleRequest(request)
     if not GUF.LayoutTransitions.IsCurrent(request, request.layout) then return false end
     if request.frameScales then return true end
     local inputs = {}
-    local policy = GUF.Copy(GUF.Layouts.ScalePolicy(request.layout))
     for _, unit in ipairs(GUF.order) do
+        local policy = GUF.Copy(GUF.Layouts.ScalePolicy(GUF.UnitLayout(unit, request.profile)))
         local cfg = request.profile.frames[unit]
         inputs[unit] = { source = cfg, value = cfg.scale, layout = request.layout,
             revision = request.revision, scope = "request", policy = policy }
@@ -73,7 +92,7 @@ local function scaleInput(entry, editModeSizeChange, request)
     if session then
         local cfg = session.frames[entry.unit]
         return { source = cfg, value = cfg.scale, layout = GUF.db.general.frameStyle,
-            scope = "edit-mode", policy = GUF.Copy(GUF.Layouts.ScalePolicy(GUF.db.general.frameStyle)) }, session
+            scope = "edit-mode", policy = GUF.Copy(GUF.Layouts.ScalePolicy(GUF.UnitLayout(entry.unit))) }, session
     end
     return entry.appliedFrameScale
 end
@@ -116,7 +135,7 @@ local function hook(entry)
         local applied = entry.appliedFrameScale
         if applied and not applied.policy.nativeSetting then
             -- Native layout initialization still uses its own percentage.
-            -- Reassert the independently configured Artistic scale only.
+            -- Reassert the independently configured Artistic/Flat scale only.
             -- Import a genuine native Edit Mode edit before reasserting scale;
             -- otherwise reading its new value here would hide it from receive.
             if not receive(entry) then GUF.ApplyFrameScale(entry, true) end
@@ -166,10 +185,17 @@ function GUF.ApplyFrameScale(entry, editModeSizeChange, request)
     if not inputCurrent(entry, input, request, session) then
         entry.scaleWriting = nil; GUF.QueueRecovery("scale-superseded", entry); return "deferred", "superseded"
     end
-    -- Every unit uses an absolute UIParent scale, regardless of its native
-    -- parent or selected layout. This also isolates Pet/ToT from parent scale.
+    -- Parent compensation alone is not stable while a protected parent changes
+    -- scale in combat. Independent Pet styles ignore parent scale up front;
+    -- Blizzard Pet restores the captured native inheritance mode.
+    local ignoresParent = petParentScale(entry, independent)
+    if ignoresParent == nil then
+        entry.scaleWriting = nil; GUF.QueueRecovery("scale-parent-mode", entry); return "deferred", "parent-scale"
+    end
+    -- Every unit uses an absolute UIParent scale. An ignore-parent root's scale
+    -- is already absolute, so dividing by the parent's scale would shrink it twice.
     parent = entry.frame:GetParent()
-    parentScale = parent and parent:GetEffectiveScale()
+    parentScale = ignoresParent and 1 or parent and parent:GetEffectiveScale()
     if number(parentScale) and parentScale > 0 then
         entry.frame:SetScale(value * screenScale / parentScale)
     else

@@ -28,13 +28,13 @@ end
 function GUF.FramePositionDragIsCurrent(entry, session)
     return session ~= nil and GUF.db ~= nil and entry.positionDrag == session and GUF.frames[entry.unit] == entry
         and session.profile == GUF.db and session.frames == GUF.db.frames
-        and session.layout == GUF.db.general.frameStyle and session.position == GUF.db.frames[entry.unit].position
+        and session.layout == GUF.UnitLayout(entry.unit) and session.position == GUF.db.frames[entry.unit].position
 end
 
 function GUF.BeginFramePositionDrag(entry)
     if GUF.Restricted() or GUF.editing or entry.editPositionPending or entry.positionWriting or entry.scaleWriting or not GUF.db
         or not GUF.IsManagedUnit(entry.unit) or GUF.frames[entry.unit] ~= entry then return end
-    local session = { profile = GUF.db, frames = GUF.db.frames, layout = GUF.db.general.frameStyle,
+    local session = { profile = GUF.db, frames = GUF.db.frames, layout = GUF.UnitLayout(entry.unit),
         position = GUF.db.frames[entry.unit].position }
     entry.positionDrag = session
     return session

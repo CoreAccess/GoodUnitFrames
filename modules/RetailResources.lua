@@ -275,6 +275,8 @@ function GUF.ResetRetailResourceCaches()
     for _, entry in pairs(GUF.frames or {}) do
         entry.segmentedCapacity, entry.segmentedCapacityKey, entry.segmentedCapacitySource = nil, nil, nil
         entry.retailSample, entry.retailLimits = nil, nil
-        GUF.RestoreComboPoints(entry)
+        -- Resolve eligibility again before releasing any native presentation.
+        -- A full apply may be blocked until combat ends.
+        if entry.unit ~= "pet" then GUF.QueueUnitRefresh(entry, "resources") end
     end
 end

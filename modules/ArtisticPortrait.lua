@@ -153,27 +153,4 @@ function GUF.UpdateArtisticPortrait(entry)
     state.portraitFallback:Hide()
 end
 
--- Refresh on identity/model changes, not on unrelated health/power updates.
-local events = GUF.Runtime.CreateFrame("Frame")
-for _, event in ipairs({ "UNIT_PORTRAIT_UPDATE", "PORTRAITS_UPDATED", "UNIT_MODEL_CHANGED", "PLAYER_TARGET_CHANGED",
-    "UNIT_TARGET", "UNIT_PET", "UNIT_ENTERED_VEHICLE", "UNIT_EXITED_VEHICLE",
-    "UNIT_CONNECTION", "UNIT_NAME_UPDATE", "UNIT_CLASSIFICATION_CHANGED",
-    "PLAYER_ENTERING_WORLD", "PLAYER_REGEN_ENABLED" }) do events:RegisterEvent(event) end
-events:SetScript("OnEvent", function(_, event, unit)
-    if not GUF.db then return end
-    for _, entry in pairs(GUF.frames) do
-        local state = entry.artisticLayout
-        if state and state.active then
-            local affected = event == "PLAYER_ENTERING_WORLD" or event == "PLAYER_REGEN_ENABLED"
-                or event == "PORTRAITS_UPDATED"
-                or (event == "PLAYER_TARGET_CHANGED" and (entry.unit == "target" or entry.unit == "targettarget"))
-                or (event == "UNIT_TARGET" and not GUF.Secret(unit) and unit == "target" and entry.unit == "targettarget")
-                or (event == "UNIT_PET" and not GUF.Secret(unit) and unit == "player" and entry.unit == "pet")
-                or (not GUF.Secret(unit) and (unit == entry.unit or unit == entry.frame.unit))
-            if affected then
-                state.portraitDirty = true
-                GUF.UpdateArtisticPortrait(entry)
-            end
-        end
-    end
-end)
+-- Identity, model and portrait events share the unit-scoped dispatch in core/UnitEvents.lua.

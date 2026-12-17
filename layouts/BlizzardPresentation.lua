@@ -25,7 +25,7 @@ end
 
 function GUF.BlizzardPresentationGeometry(context)
     local entry = context.view
-    local native = context.mode == "live" and entry or GUF.frames[context.unit]
+    local native = context.unit == "pet" and GUF.frames.player or context.mode == "live" and entry or GUF.frames[context.unit]
     local original = native and native.original
     local width, height = original and original.width, original and original.height
     if GUF.Secret(width) or GUF.Secret(height) or type(width) ~= "number" or type(height) ~= "number"
@@ -34,6 +34,7 @@ function GUF.BlizzardPresentationGeometry(context)
 end
 
 function GUF.BlizzardPresentationRole(entry, role)
+    if entry.unit == "pet" and not entry.configurationPreview then return GUF.BlizzardPetRole(entry, role) end
     local presentation = entry.blizzardPresentation
     if role == "root" then return entry.frame end
     if role == "castAnchor" then return entry.power or entry.health or entry.frame end
@@ -53,6 +54,6 @@ function GUF.BlizzardPresentationRole(entry, role)
         if presentation then return presentation.portrait end
         local frame = entry.frame
         local container = frame.PlayerFrameContainer or frame.TargetFrameContainer or frame
-        return container.PlayerPortrait or container.Portrait or frame.portrait or frame.Portrait
+        return entry.portrait or container.PlayerPortrait or container.Portrait or frame.portrait or frame.Portrait
     end
 end

@@ -1,6 +1,6 @@
 # Good Unit Frames
 
-Class-themed **Player and Target frames** for **Retail** and **Forever** (**Classic** is untested).
+Customizable **Player, Target and Pet frames** for **Retail** and **Forever** (**Classic** is untested).
 
 **Open options: `/guf`**
 
@@ -11,6 +11,7 @@ Class-themed **Player and Target frames** for **Retail** and **Forever** (**Clas
 - **Artistic:** Class, spec and creature-themed portrait ornaments with flexible bars. Enabled by default.
 - **Flat:** Clean rectangular bars with tuned text, aura and indicator settings.
 - **Blizzard:** The familiar Blizzard frames with extra customization.
+- **Independent Pet style:** Choose Blizzard, Artistic or Flat under **Pet > Frame > Style**. Player and Target keep the layout selected under General.
 - Different layouts and styles coming in the future.
 
 ## Features
@@ -19,6 +20,7 @@ Class-themed **Player and Target frames** for **Retail** and **Forever** (**Clas
 - **Distinct creature ranks:** Normal, Rare, Elite and Rare Elite artwork.
 - **Make it yours:** Adjust position, scale, fonts, colors, textures and text formats.
 - **Auras and cast bars:** Customize buffs, debuffs, cast bars and supported indicators/resources.
+- **Combo points** follow the current target on Forever. In Artistic and Flat, Rogues see them on Target and Druids see them on Player in Cat Form.
 - **Interactive previews:** Inspect changes without needing a live target.
 - **Profiles:** Save named account-wide setups and copy settings between frames.
 
@@ -26,7 +28,10 @@ Class-themed **Player and Target frames** for **Retail** and **Forever** (**Clas
 
 1. Type `/guf` to open options.
 2. Choose your layout under **General**.
-3. Customize **Unit Configuration > Player** or **Target** using the interactive preview.
+3. Customize **Unit Configuration > Player**, **Target** or **Pet** using the interactive preview.
+4. Choose Pet's separate style under **Pet > Frame > Style**. Each Pet style remembers its own settings.
+
+Frame values update when WoW reports changes. If you reload in combat, Blizzard's frames may remain visible until combat ends. Good Unit Frames then applies any pending layout changes automatically.
 
 ## Monster artwork
 
@@ -41,7 +46,7 @@ Class-themed **Player and Target frames** for **Retail** and **Forever** (**Clas
 
 [Report a bug or request a feature](https://github.com/CoreAccess/GoodUnitFrames/issues). Include your client/version, layout, reproduction steps and any Lua error or screenshot.
 
-Current version: **1.1.1**. CurseForge download details will be added when available.
+Current version: **1.1.2**. CurseForge download details will be added when available.
 
 ## Disclaimer
 

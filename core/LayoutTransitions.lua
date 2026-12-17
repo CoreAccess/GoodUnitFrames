@@ -31,16 +31,18 @@ function Transitions.Request(profile, layout, retry, change, source)
         local entry = GUF.frames[unit]
         if entry then
             local state = stateFor(entry)
-            state.requestedRevision, state.requestedLayout = revision, layout
+            state.requestedRevision, state.requestedLayout = revision, GUF.UnitLayout(unit, profile)
             state.phase, state.reason = "queued", nil
         end
     end
     return current
 end
 
-function Transitions.IsCurrent(request, layout)
+function Transitions.IsCurrent(request, layout, entry)
     return request ~= nil and request == current and request.profile == GUF.db
-        and (layout == nil or request.layout == layout and GUF.db.general.frameStyle == layout)
+        and (layout == nil or entry and GUF.UnitLayout(entry.unit) == layout
+            and GUF.db.general.frameStyle == request.layout
+            or not entry and request.layout == layout and GUF.db.general.frameStyle == layout)
 end
 
 function Transitions.Defer(request, reason)
@@ -56,7 +58,7 @@ function Transitions.Defer(request, reason)
 end
 
 function Transitions.BeginEntry(entry, layout, request)
-    if not Transitions.IsCurrent(request, layout.id) then return end
+    if not Transitions.IsCurrent(request, layout.id, entry) then return end
     request.phase, request.reason = "applying", nil
     local state = stateFor(entry)
     state.request = request
@@ -78,7 +80,7 @@ end
 -- Acquisition itself creates a cleanup obligation, before the first native
 -- mutation. A selected owner's ticket is parked, not lost on a newer request.
 function Transitions.Acquire(entry, definition, request)
-    if not Transitions.IsCurrent(request, definition.id) then return false end
+    if not Transitions.IsCurrent(request, definition.id, entry) then return false end
     local state = stateFor(entry)
     local ticket = state.tickets[definition.id]
     if not ticket then
@@ -100,7 +102,7 @@ end
 
 function Transitions.RecordReleases(entry, layout, request, results)
     local state = entry.layoutTransition
-    if not state or state.request ~= request or not Transitions.IsCurrent(request, layout.id) then return end
+    if not state or state.request ~= request or not Transitions.IsCurrent(request, layout.id, entry) then return end
     for id, result in pairs(results) do
         if result.status == "released" then
             state.tickets[id] = nil
@@ -122,7 +124,7 @@ end
 
 function Transitions.FinishEntry(entry, layout, request, lifecycle)
     local state = entry.layoutTransition
-    if not state or state.request ~= request or not Transitions.IsCurrent(request, layout.id) then return false end
+    if not state or state.request ~= request or not Transitions.IsCurrent(request, layout.id, entry) then return false end
     for id, ticket in pairs(state.tickets) do
         -- Reacquiring the same view parks its old cleanup duty with that owner;
         -- never restore beneath an active view or silently discard the duty.

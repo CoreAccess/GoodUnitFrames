@@ -58,10 +58,10 @@ function GUF.CaptureBlizzardArtwork(entry)
     local geometry = {}
     for _, saved in ipairs(entry.sizeRegions or {}) do geometry[saved.region] = saved end
     geometry[entry.frame] = { width = entry.original.width, height = entry.original.height, points = {} }
-    local container = entry.frame.PlayerFrameContainer or entry.frame.TargetFrameContainer or entry.frame
+    local container = entry.frame.PlayerFrameContainer or entry.frame.TargetFrameContainer or entry.frame.PetFrameContainer or entry.frame
     local chrome = container.FrameTexture or entry.frame.FrameTexture or entry.frame.Texture
         or _G[entry.frame:GetName() .. "Texture"]
-    local face = container.PlayerPortrait or container.Portrait or entry.frame.portrait or entry.frame.Portrait
+    local face = entry.portrait or container.PlayerPortrait or container.Portrait or entry.frame.portrait or entry.frame.Portrait
         or _G[entry.frame:GetName() .. "Portrait"]
     local surface = record(chrome)
     local outer = surface and GUF.FrameRectInUnit(entry, chrome, geometry)
@@ -130,6 +130,8 @@ function GUF.CaptureBlizzardArtwork(entry)
 end
 
 local function artwork(unit)
+    -- Pet uses the same full-size chrome as Player in the selected style.
+    if unit == "pet" then unit = "player" end
     local entry = GUF.frames[unit or "player"]
     if entry then GUF.CaptureBlizzardArtwork(entry) end
     if entry and entry.blizzardArtwork then return entry.blizzardArtwork end

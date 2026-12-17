@@ -280,7 +280,7 @@ end
 
 function UI.CreateBuilder(window, cfg, context)
     local profile, content, generation = GUF.db, window.content, window.buildGeneration
-    local layout = profile.general.frameStyle
+    local layout = GUF.UnitLayout(window.page == "units" and window.unit, profile)
     local lease = UI.PageLease(window, content)
     local rowParent = content
     local unitPage = window.page == "units"

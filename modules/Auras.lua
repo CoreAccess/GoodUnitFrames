@@ -141,6 +141,7 @@ local function initializeButton(host, sectionIndex, button, enchantment)
         })
     end
     styleButton(record, section, frameCfg)
+    if GUF.performance then GUF.performance.count("aura buttons created") end
     host.buttons[#host.buttons + 1] = record
     -- Native aura cooldowns inherit secret aspects. Style them directly; script hooks are forbidden.
     if button.SetMouseMotionEnabled then button:SetMouseMotionEnabled(true) end
@@ -251,7 +252,7 @@ local function createHost(entry, sections, enchantSection, singleSlot)
         error("Native aura groups are unavailable on this client.")
     end
     GUF.Updates.stats.auraCreated = (GUF.Updates.stats.auraCreated or 0) + 1
-    local host = { container = container, unit = entry.unit, sections = sections, buttons = {},
+    local host = { container = container, unit = entry.unit, sections = sections, buttons = {}, candidates = {},
         enchantSection = enchantSection, active = false, binding = GUF.Runtime.Binding("auras", entry) }
     GUF.Runtime.TrackRegion(container)
     container.goodUnitFramesNativeController = true
@@ -284,22 +285,30 @@ local function createHost(entry, sections, enchantSection, singleSlot)
     return host
 end
 
-local function applyCandidates(container, group, section, unit)
-    local cfg, candidates = section.cfg, {}
-    if cfg.filterMode == "whitelist" then candidates.includeSpellIDs = GUF.ParseSpellIDs(cfg.whitelist) or {} end
-    if cfg.filterMode ~= "all" then candidates.excludeSpellIDs = GUF.ParseSpellIDs(cfg.blacklist) or {} end
-    -- Dispel filters have opposite meanings for helpful and harmful auras.
+-- Both supported clients re-register events and immediately refresh all
+-- auras when candidate filters are assigned, even for identical inputs.
+local function applyCandidates(host, group, section, unit)
+    local cfg = section.cfg
     local gated = cfg.filter == "RAID_PLAYER_DISPELLABLE" or cfg.filter == "DISPELLABLE"
         or (section.kind == "debuffs" and cfg.filter == "RAID")
+    local suppress = false
     if gated then
         local assist = UnitCanAssist("player", unit)
-        if not GUF.Secret(assist) and (not not assist) ~= (section.kind == "debuffs") then
-            candidates.includeDispelTypes = {}
-        end
+        suppress = not GUF.Secret(assist) and (not not assist) ~= (section.kind == "debuffs")
     end
-    container:SetAuraGroupCandidateFilters(group, candidates)
+    local include = cfg.filterMode == "whitelist" and cfg.whitelist
+    local exclude = cfg.filterMode ~= "all" and cfg.blacklist
+    local saved = host.candidates[group]
+    if saved and saved.include == include and saved.exclude == exclude and saved.suppress == suppress then return false end
+    local candidates = {}
+    if include then candidates.includeSpellIDs = GUF.ParseSpellIDs(include) or {} end
+    if exclude then candidates.excludeSpellIDs = GUF.ParseSpellIDs(exclude) or {} end
+    if suppress then candidates.includeDispelTypes = {} end
+    host.container:SetAuraGroupCandidateFilters(group, candidates)
+    host.candidates[group] = { include = include, exclude = exclude, suppress = suppress }
+    if GUF.performance then GUF.performance.count("aura filter changes") end
+    return true
 end
-
 local function configureHost(entry, kind, index, extraKind)
     local frameCfg = GUF.Runtime.Settings("auras", entry).frames[entry.unit]
     local cfg = frameCfg.auras[kind][index]
@@ -379,7 +388,7 @@ local function configureHost(entry, kind, index, extraKind)
             container:SetAuraGroupLayout(group, { elementWidth = section.size, elementHeight = section.size,
                 elementSpacing = sectionCfg.spacing, lineSpacing = sectionCfg.spacing })
             container:SetAuraGroupFilterString(group, section.filter)
-            applyCandidates(container, group, section, entry.frame.unit or entry.unit)
+            applyCandidates(nativeHost, group, section, entry.frame.unit or entry.unit)
             if container.SetAuraGroupSortMethod and AuraContainerSortMethod and AuraContainerSortDirection then
                 container:SetAuraGroupSortMethod(group, AuraContainerSortMethod[sectionCfg.sort] or AuraContainerSortMethod.Default,
                     sectionCfg.reverseSort and AuraContainerSortDirection.Reverse or AuraContainerSortDirection.Normal)
@@ -393,6 +402,7 @@ local function configureHost(entry, kind, index, extraKind)
         end
         for _, record in ipairs(nativeHost.buttons) do styleButton(record, sections[record.sectionIndex], frameCfg) end
         container:SetUnit(entry.frame.unit or entry.unit)
+        nativeHost.unitToken = entry.frame.unit or entry.unit
         container:Show()
     end
     host.configured = true
@@ -612,21 +622,34 @@ function GUF.ApplyAuras(selectedUnits)
     if privateStatus == "failed" then return privateStatus, privateReason end
 end
 
-function GUF.RefreshUnitAuras(unit)
+local function refreshHost(host, token, identity)
+    local refreshed = false
+    for i, section in ipairs(host.sections) do
+        if applyCandidates(host, "auras" .. i, section, token) then refreshed = true end
+    end
+    if host.unitToken ~= token then
+        -- SetUnit updates the container when the actual token changes.
+        host.container:SetUnit(token)
+        host.unitToken = token
+    elseif identity and not refreshed and host.active and host.container.UpdateAllAuras then
+        -- A different target or pet may still use the very same token.
+        host.container:UpdateAllAuras()
+        if GUF.performance then GUF.performance.count("aura identity refreshes") end
+    end
+end
+
+local auraKinds = { "buffs", "debuffs" }
+function GUF.RefreshUnitAuras(unit, identity)
     local entry = GUF.frames[unit]
     if not entry then return end
-    for _, kind in ipairs({ "buffs", "debuffs" }) do
+    local token = entry.frame.unit or unit
+    if GUF.Secret(token) then return end
+    for _, kind in ipairs(auraKinds) do
         for i = 1, GUF.auraFrameCount do
             local host = GUF.auraHosts[unit .. kind .. i]
             if host and host.configured then
-                local token = entry.frame.unit or unit
-                for _, nativeHost in ipairs(host.alternate and { host, host.alternate } or { host }) do
-                    for j, section in ipairs(nativeHost.sections) do
-                        applyCandidates(nativeHost.container, "auras" .. j, section, token)
-                    end
-                    nativeHost.container:SetUnit(token)
-                    if nativeHost.container.UpdateAllAuras then nativeHost.container:UpdateAllAuras() end
-                end
+                refreshHost(host, token, identity)
+                if host.alternate then refreshHost(host.alternate, token, identity) end
             end
         end
     end

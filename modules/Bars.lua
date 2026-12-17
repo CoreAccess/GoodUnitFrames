@@ -1,6 +1,23 @@
 local _, GUF = ...
 local unpack = unpack or table.unpack
 
+-- A live bar and its labels can share a single unit API read within one
+-- synchronous update. Never cache amounts across events or read native fills.
+function GUF.ReadBarAmounts(unit, kind)
+    if kind == "health" then return UnitHealth(unit), UnitHealthMax(unit) end
+    local powerType = UnitPowerType(unit)
+    return UnitPower(unit, powerType), UnitPowerMax(unit, powerType), powerType
+end
+
+function GUF.RenderedBarColor(entry, unit, kind, cfg, allowBlizzard)
+    if allowBlizzard and ((kind == "health" and cfg.healthColor == "blizzard")
+        or (kind == "power" and cfg.bars.powerMode == "blizzard")) then
+        return GUF.BlizzardTextureColor(entry, kind)
+    end
+    if kind == "health" then return GUF.HealthColor(unit, cfg) end
+    return GUF.PowerColor(unit, cfg)
+end
+
 function GUF.MediaTexture(name)
     if name == "Blizzard" then return end
     if name == "Flat" then return "Interface\\Buttons\\WHITE8X8" end
@@ -53,7 +70,7 @@ function GUF.ApplyBars(entry)
                     state.texture = current and current:GetTexture()
                     state.coords = current and { current:GetTexCoord() }
                     state.atlas = current and current.GetAtlas and current:GetAtlas()
-                    GUF.ApplyBars(entry)
+                    GUF.QueueUnitRefresh(entry, "media")
                 end)
                 state.hooked = true
             end
@@ -64,11 +81,11 @@ function GUF.ApplyBars(entry)
                     if state.writing or entry.barStyleWriting then return end
                     state.texture, state.coords, state.atlas = fill:GetTexture(), { fill:GetTexCoord() }, fill:GetAtlas()
                     if GUF.Presentation.Role(entry, "ownedBars") then
-                        GUF.ApplyBars(entry)
+                        GUF.QueueUnitRefresh(entry, "media")
                     elseif GUF.Runtime.Settings("bars", entry).general.frameStyle == "blizzard" and entry.unit == "target" then
                         -- Classification replaces the atlas after native color
                         -- updates. Reapply saved media/tint to the new artwork.
-                        GUF.ApplyBars(entry)
+                        GUF.QueueUnitRefresh(entry, "media")
                         GUF.QueueTargetColorRefresh(entry)
                     end
                 end)
@@ -122,15 +139,13 @@ function GUF.ApplyBars(entry)
                 state.owned = nil
             end
             state.writing = nil
-            if render then
-                GUF.Presentation.Feature(entry, "suppressBars")
-                GUF.SyncRenderedBar(entry, kind)
-            end
+            if render then GUF.SyncRenderedBar(entry, kind) end
         end
     end
     -- Replacing a baked-color stock atlas with neutral media also requires its
     -- Blizzard hue. Keep the independent owned Target renderer out of this path.
-    if not GUF.Presentation.Role(entry, "ownedBars") then GUF.UpdateColors(entry) end
+    if GUF.Presentation.Role(entry, "ownedBars") then GUF.Presentation.Feature(entry, "suppressBars")
+    else GUF.UpdateColors(entry) end
     if GUF.RefreshClassResourceTexture then GUF.RefreshClassResourceTexture(entry) end
     entry.barStyleWriting = nil
 end

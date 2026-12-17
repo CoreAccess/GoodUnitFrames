@@ -39,7 +39,7 @@ function UI.BuildBarSize(builder, unit, kind)
             kind == "health" and 10 or 5, kind == "health" and 160 or 80, 1)
         return
     end
-    if unit ~= "player" and unit ~= "target" then return end
+    if not GUF.IsManagedUnit(unit) then return end
     local columns = UI.CompactColumns(builder, "barDimensions", 70, 2)
     local minimum, maximum, heightMinimum, heightMaximum = GUF.ArtisticBarLimits(unit, kind)
     UI.CompactSlider(builder, columns[1], "Shared bar width", { "bars", "width" }, minimum, maximum, 1)

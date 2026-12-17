@@ -13,11 +13,10 @@ function Client.IsSecret(value)
     return issecretvalue and issecretvalue(value) or false
 end
 
--- Preserve the existing conservative structural-apply gate. This does not
--- establish permission for an arbitrary API, value read or frame mutation.
+-- Aura secrecy describes aura query results. Structural frame changes are
+-- deferred by combat lockdown; individual APIs still own their value rules.
 function Client.StructuralChangesRestricted()
-    return InCombatLockdown() or (C_Secrets and C_Secrets.ShouldAurasBeSecret
-        and C_Secrets.ShouldAurasBeSecret()) or false
+    return InCombatLockdown()
 end
 
 -- Discovery only: ready means a reference exists, not that it may be changed.

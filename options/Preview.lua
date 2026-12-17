@@ -3,6 +3,13 @@ local UI = GUF.OptionsUI
 local specimens = {}
 local flatTraceLimit = 18
 
+local function wakePreview(rail)
+    if rail.step and not rail.updating and rail.section:IsShown() then
+        rail.updating = true
+        rail:SetScript("OnUpdate", rail.step)
+    end
+end
+
 -- Bounded evidence from owned preview wrappers only, captured during existing
 -- renders/placement passes. Never inspect live unit or native aura geometry.
 local function traceNumber(value)
@@ -54,8 +61,7 @@ local function traceFlatPreview(window, entry, phase)
     if #rail.flatTrace > flatTraceLimit then table.remove(rail.flatTrace, 1) end
 end
 
--- Called only during an explicitly armed capture, from Core's existing
--- frame driver. Changes between render callbacks must be observable too.
+-- Sample only during an explicitly armed capture on the visible rail.
 function GUF.TickFlatPreviewTrace()
     local window, entry = GUF.options, GUF.optionsPreviewEntry
     local rail = window and window.preview
@@ -80,6 +86,7 @@ function GUF.ShowFlatPreviewReport()
         rail.traceReady, rail.traceRecording, rail.traceStopAt = true, true, GetTime() + 60
         rail.traceFrames, rail.lastTraceFrame, rail.traceStopReason = 0, nil, nil
         GUF.flatPreviewTraceActive = true
+        wakePreview(rail)
         traceFlatPreview(window, entry, "capture started")
         GUF.Print("Flat preview capture started. Move a jittering slider, then run /guf previewdebug again to copy the report.")
         return
@@ -311,7 +318,7 @@ local function renderPreview(window)
     local rail, unit = window.preview, window.unit
     if window.page ~= "units" or not window:IsShown() or not rail.section:IsShown() then return end
     if rail.section.moving or window.moving then rail.dirty = true; return end
-    local style = GUF.db.general.frameStyle
+    local style = GUF.UnitLayout(unit)
     local specimenKey = style .. ":" .. unit
     for key, entry in pairs(specimens) do if key ~= specimenKey then entry.frame:Hide() end end
     local entry = specimens[specimenKey]
@@ -331,12 +338,12 @@ local function renderPreview(window)
         or subject == "rareelite" and "rareelite" or subject == "rare" and "rare" or "normal"
     entry.previewIdentity = subject ~= "player" and "creature-" .. monsterType .. ":" .. creatureRank
         or portraitClass and "class-" .. portraitClass:lower() or "class-hunter"
-    local options = { style = style, settings = GUF.Settings.GetLayout(GUF.db, style),
+    local options = { style = style, settings = unit == "pet" and GUF.db or GUF.Settings.GetLayout(GUF.db, style),
         state = primaryState(window, checked.states),
         group = representative(checked.groups, window.sampleGroup, groupChoices, "solo"),
         states = checked.states, groups = checked.groups,
         showAll = false, subject = subject, health = window.sampleHealth or 55 }
-    options.enabledIndicators = unit ~= "target" or subject == "player"
+    options.enabledIndicators = unit ~= "pet" and (unit ~= "target" or subject == "player")
     options.previewThreat = unit == "target" and subject ~= "player"
     local _, powerToken = UnitPowerType("player")
     options.powerToken = not GUF.Secret(powerToken) and powerToken or "MANA"
@@ -371,6 +378,7 @@ function GUF.UpdateOptionsPreview()
     if window and window.preview then
         window.preview.dirty = true
         window.preview.presentationAttempts, window.preview.presentationRetryAt = nil, nil
+        wakePreview(window.preview)
     end
 end
 
@@ -394,7 +402,7 @@ end
 function GUF.EnableOptionsIndicatorPreview(unit, category)
     if category == "combat" or category == "resting" then
         enablePreviewCondition(unit, "states", "sampleState", category)
-    elseif category == "loot" and GUF.db.general.frameStyle == "flat" then
+    elseif category == "loot" and GUF.UnitLayout(unit) == "flat" then
         enablePreviewCondition(unit, "groups", "sampleGroup", "raid")
         if unit == "target" then enablePreviewCondition(unit, "subjects", "sampleSubject", "player") end
     end
@@ -405,7 +413,9 @@ function GUF.UpdateOptionsPreviewBounds(entry, positionOnly)
     if entry and entry.presentationStatus == "applied" and window and window.preview
         and window.page == "units" and entry == GUF.optionsPreviewEntry then
         if not positionOnly then entry.previewFitBounds = nil end
+        if positionOnly then entry.previewAuraPending = true end
         window.preview.positionPending = entry
+        wakePreview(window.preview)
     end
 end
 
@@ -413,15 +423,16 @@ function UI.CreateOptionsPreview(window)
     local rail = CreateFrame("Frame", nil, window.pane)
     window.preview = rail
     rail:RegisterEvent("CVAR_UPDATE")
-    rail:RegisterEvent("UNIT_FACTION")
+    rail:RegisterUnitEvent("UNIT_FACTION", "player")
     rail:RegisterEvent("DISPLAY_SIZE_CHANGED")
     rail:RegisterEvent("UI_SCALE_CHANGED")
     rail:RegisterEvent("PLAYER_LEVEL_UP")
     rail:RegisterEvent("PLAYER_REGEN_ENABLED")
     rail:SetScript("OnEvent", function(_, event, name)
+        if not window:IsShown() then return end
         if event == "PLAYER_REGEN_ENABLED" and window.page == "units" and window.unit == "target"
             or event == "DISPLAY_SIZE_CHANGED" or event == "UI_SCALE_CHANGED" or event == "PLAYER_LEVEL_UP"
-            or event == "UNIT_FACTION" and name == "player"
+            or event == "UNIT_FACTION"
             or event == "CVAR_UPDATE" and (name == "statusTextDisplay" or name == "statusText") then
             GUF.UpdateOptionsPreview()
             if event == "PLAYER_LEVEL_UP" and window.page == "panel" and window.rows[2] and window.rows[2].QueueLayout then
@@ -491,8 +502,25 @@ function UI.CreateOptionsPreview(window)
         for _, child in ipairs({ host:GetChildren() }) do bindWindowDrag(child) end
     end
     rail.BindWindowDrag = bindWindowDrag
+    local function tickPreview()
+        if rail.presentationRetryAt and GetTime() >= rail.presentationRetryAt then
+            rail.presentationRetryAt, rail.dirty = nil, true
+            wakePreview(rail)
+        end
+        if window.page == "units" and GUF.optionsPreviewEntry then
+            GUF.TickSpecimenAuras(GUF.optionsPreviewEntry)
+        end
+    end
+    local function startPreview()
+        if not rail.timer then rail.timer = C_Timer.NewTicker(.1, tickPreview) end
+        rail.reopen:Hide()
+        GUF.UpdateOptionsPreview()
+    end
     panel:SetScript("OnHide", function()
         stopDragging()
+        if rail.timer then rail.timer:Cancel(); rail.timer = nil end
+        rail:SetScript("OnUpdate", nil)
+        rail.updating, rail.presentationRetryAt = nil, nil
         if rail.traceRecording then
             traceFlatPreview(window, GUF.optionsPreviewEntry, "preview hidden")
             rail.traceStopReason = "preview hidden"
@@ -503,10 +531,7 @@ function UI.CreateOptionsPreview(window)
         GUF.flatPreviewTraceActive = nil
         rail.reopen:SetShown(window:IsShown() and window.page == "units")
     end)
-    panel:SetScript("OnShow", function()
-        rail.reopen:Hide()
-        GUF.UpdateOptionsPreview()
-    end)
+    panel:SetScript("OnShow", startPreview)
     local paper = CreateFrame("Frame", nil, panel)
     paper:SetPoint("TOPLEFT", 8, -30); paper:SetPoint("BOTTOMRIGHT", -8, 8); UI.Parchment(paper)
     rail.viewport = CreateFrame("Frame", nil, paper)
@@ -560,8 +585,9 @@ function UI.CreateOptionsPreview(window)
         window.sampleHealth = math.floor(value + .5); self.Text:SetFormattedText("Sample health: %.0f%%", value); GUF.UpdateOptionsPreview()
     end)
     refreshConditions(window)
-    local elapsed = 0
-    rail:SetScript("OnUpdate", function(_, delta)
+    -- Run only until edits and placement settle, or during an explicit trace.
+    rail.step = function()
+        if GUF.flatPreviewTraceActive then GUF.TickFlatPreviewTrace() end
         if rail.tracePending then
             local entry = rail.tracePending
             rail.tracePending = nil
@@ -585,9 +611,6 @@ function UI.CreateOptionsPreview(window)
             -- follow-up without being discarded after this pass.
             if not positionPreview(window, entry) then rail.positionPending = entry end
         end
-        if rail.presentationRetryAt and GetTime() >= rail.presentationRetryAt then
-            rail.presentationRetryAt, rail.dirty = nil, true
-        end
         if rail.dirty then rail.dirty = nil; render(window) end
         local entry = GUF.optionsPreviewEntry
         if entry then
@@ -597,9 +620,11 @@ function UI.CreateOptionsPreview(window)
             -- preview positioning hides/shows the specimen during layout.
             if shown ~= running then GUF.PreviewCombatText(entry, shown) end
         end
-        elapsed = elapsed + delta
-        if window.page ~= "units" or not rail.section:IsShown() then return end
-        if elapsed >= .1 then elapsed = 0; if GUF.optionsPreviewEntry then GUF.TickSpecimenAuras(GUF.optionsPreviewEntry) end end
-    end)
+        if not (rail.dirty or rail.positionPending or rail.fitDeferred or rail.tracePending or GUF.flatPreviewTraceActive) then
+            rail:SetScript("OnUpdate", nil)
+            rail.updating = nil
+        end
+    end
+    if panel:IsVisible() then startPreview() end
     rail.viewport:SetScript("OnSizeChanged", function() GUF.UpdateOptionsPreviewBounds(GUF.optionsPreviewEntry, true) end)
 end

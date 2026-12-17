@@ -3,12 +3,12 @@ local _, GUF = ...
 GUF.Layouts.Register({
     id = "flat", title = "Flat", order = 30,
     description = "Clean rectangular bars with optional square portraits and integrated resources and casting.",
-    units = { player = true, target = true }, defaults = GUF.factoryLayoutDefaults.flat, allowSize = false,
+    units = { player = true, target = true, pet = true }, defaults = GUF.factoryLayoutDefaults.flat, allowSize = false,
     scale = { minimum = .75, maximum = 1.5, step = .01, nativeSetting = false },
     capabilities = function(unit)
         local private = GUF.Client.GetPrivateAuraAPI()
         return { flat = true, artwork = false, design = false, barGeometry = true,
-            classResources = GUF.UsesSegmentedResources(unit, true), roleIndicator = true,
+            classResources = GUF.UsesSegmentedResources(unit, true), roleIndicator = unit ~= "pet",
             raid = true, classification = false, levelText = false, threat = false,
             bossAuras = unit == "player" and private ~= nil }
     end,
@@ -35,7 +35,9 @@ GUF.Layouts.Register({
         recover = function(entry) return GUF.ReleaseFlatLayout(entry) end,
         pending = function(entry) return entry.flatLayout and entry.flatLayout.restorePending end,
         cleanupReady = function(entry) return GUF.FlatCleanupReady(entry) end,
-        refreshGeometry = function(entry, region, geometry) return GUF.RefreshFlatNativeGeometry(entry, region, geometry) end,
+        refreshGeometry = function(entry, region, geometry)
+            if entry.flatLayout and region == entry.frame then return GUF.RefreshFlatNativeGeometry(entry, region, geometry) end
+        end,
         writerStates = function(entry) return entry.flatLayout and { entry.flatLayout } or {} end,
     },
 })

@@ -121,7 +121,7 @@ local function suppress(frame, hide)
     end
     if not state then
         local parent = frame:GetParent()
-        if GUF.Secret(parent) then GUF.QueueBlizzardFrameRefresh(); return end
+        if GUF.Secret(parent) then GUF.DeferRuntime("visibility-parent"); return end
         state = { parent = parent }
         states[frame] = state
         GUF.NativeProperties.Track(frame, "visibilityParent", nil, state)
@@ -143,9 +143,11 @@ local function suppress(frame, hide)
 end
 
 function GUF.QueueBlizzardFrameRefresh()
+    if GUF.blizzardVisibilityPending then return end
     GUF.blizzardVisibilityPending = true
+    GUF.Updates.Wake()
     -- Late-loaded action-bar art must also be suppressed while Edit Mode is open.
-    GUF.ApplyBlizzardEndCaps()
+    if GUF.editing then GUF.ApplyBlizzardEndCaps() end
 end
 
 function GUF.ApplyBlizzardFrames()

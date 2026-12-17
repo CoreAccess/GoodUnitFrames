@@ -149,6 +149,10 @@ function GUF.LayoutArtisticResources(entry)
     state.resourcesDirty = nil
     state.resourceBlocked = state.resourceBlocked or {}
     GUF.RestoreArtisticResources(entry)
+    if entry.unit == "pet" then return end
+    -- Forever's Rogue row lives on Target. Never move that same native
+    -- controller's nodes onto Player or hook its Show to a layout recovery.
+    if entry.unit == "player" and GUF.ComboPointUnit() == "target" then return end
     if entry.unit == "target" or GUF.UsesSegmentedResources("player") or GUF.HasRetailResourceClass("player") then
         GUF.LayoutComboPoints(entry); return
     end
@@ -289,7 +293,8 @@ end
 
 function GUF.UpdateArtisticResources(entry)
     local state = entry.artisticLayout
-    if not state or not state.active or entry.configurationPreview then return end
+    if not state or not state.active or entry.configurationPreview or entry.unit == "pet" then return end
+    if entry.unit == "player" and GUF.ComboPointUnit() == "target" then return end
     if entry.unit == "target" or GUF.UsesSegmentedResources("player") then GUF.UpdateComboPoints(entry); return end
     GUF.RestoreComboPoints(entry)
     if entry.unit ~= "player" then return end
@@ -335,7 +340,7 @@ end
 function GUF.LayoutArtisticResourceStack(entry, force)
     local state, row = entry.artisticLayout, entry.comboRow
     if not GUF.IsManagedUnit(entry.unit) then return end
-    if not state or not row then return end
+    if not state or not row or not row.capacity then return end
     if not state.active then state.targetComboStack = nil; return end
     local bars = state.renderBars or entry.configurationPreview and { health = entry.health, power = entry.power }
     if not bars then return end
@@ -426,6 +431,6 @@ function GUF.LayoutArtisticResourceStack(entry, force)
     GUF.LayoutArtisticBarDividers(entry)
     if entry.predictions then entry.predictions.dirty = true end
     entry.layoutWriting, GUF.geometryWriting = writing, geometryWriting
-    if entry.predictions then GUF.UpdatePredictionBars(entry) end
+    -- The unit event flush or enclosing layout pass updates the overlays once.
 end
 

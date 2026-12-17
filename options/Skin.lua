@@ -365,13 +365,14 @@ UI.layout = { windowWidth = 1160, windowHeight = 760, sidebarWidth = 180, paneLe
 UI.unitOrder = GUF.order
 
 function UI.LayoutName()
-    local style = GUF.db.general.frameStyle
+    local window = GUF.options
+    local style = GUF.UnitLayout(window and window.page == "units" and window.unit)
     local definition = GUF.Layouts.Get(style)
     return definition and definition.title or style
 end
 
 function UI.LayoutCapabilities(unit)
-    return GUF.Layouts.Capabilities(GUF.db.general.frameStyle, unit)
+    return GUF.Layouts.Capabilities(GUF.UnitLayout(unit), unit)
 end
 
 function UI.LayoutIllustration(parent, style, entry)

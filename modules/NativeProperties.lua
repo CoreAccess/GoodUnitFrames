@@ -2,21 +2,30 @@ local _, GUF = ...
 local Properties = {}
 GUF.NativeProperties = Properties
 local unpack = unpack or table.unpack
-local registry = {}
+local registry, writersByOwner, unowned = {}, {}, {}
 local hooks, scripts, globalHooks = {}, {}, {}
+
+-- Permanent native hooks need a route back to the current family, never
+-- the complete settings snapshot that happened to exist at installation.
+local function bind(cell, callback, guard)
+    local binding = GUF.Runtime.Current()
+    cell.owner, cell.family = binding and binding.owner, binding and binding.family
+    cell.callback, cell.guard = callback, guard
+end
 
 local function install(map, key, owner, method, callback, script, guard)
     local methods = map[owner]
     if not methods then methods = {}; map[owner] = methods end
     local id = key .. ":" .. method
     local cell = methods[id]
-    if cell then cell.callback, cell.binding, cell.guard = callback, GUF.Runtime.Current(), guard; return end
-    cell = { callback = callback, binding = GUF.Runtime.Current(), guard = guard }
+    if cell then bind(cell, callback, guard); return end
+    cell = {}
+    bind(cell, callback, guard)
     local function dispatch(...)
         if cell.guard and cell.guard() then return end
         local forbidden = owner.IsForbidden and owner:IsForbidden()
         if GUF.Secret(forbidden) or forbidden then GUF.DeferRuntime("native-forbidden"); return end
-        return GUF.Runtime.NativeCallback(cell.binding, cell.callback, ...)
+        return GUF.Runtime.NativeCallback(cell.owner, cell.family, id, cell.callback, ...)
     end
     if script then owner:HookScript(method, dispatch)
     else hooksecurefunc(owner, method, dispatch) end
@@ -26,25 +35,46 @@ end
 function Properties.Hook(key, owner, method, callback, guard)
     if callback then install(hooks, key, owner, method, callback, false, guard)
     else
-        local cell = globalHooks[key .. ":" .. owner]
-        if cell then cell.callback, cell.binding = method, GUF.Runtime.Current(); return end
-        cell = { callback = method, binding = GUF.Runtime.Current() }
-        hooksecurefunc(owner, function(...) return GUF.Runtime.NativeCallback(cell.binding, cell.callback, ...) end)
-        globalHooks[key .. ":" .. owner] = cell
+        local id = key .. ":" .. owner
+        local cell = globalHooks[id]
+        if cell then bind(cell, method); return end
+        cell = {}
+        bind(cell, method)
+        hooksecurefunc(owner, function(...) return GUF.Runtime.NativeCallback(cell.owner, cell.family, id, cell.callback, ...) end)
+        globalHooks[id] = cell
     end
 end
 
-function Properties.HookScript(key, owner, script, callback)
-    install(scripts, key, owner, script, callback, true)
+function Properties.HookScript(key, owner, script, callback, guard)
+    install(scripts, key, owner, script, callback, true, guard)
 end
 
 -- Specialized capture records remain authoritative. This inventory connects
 -- their physical ownership and writer guards to runtime failure recovery.
 function Properties.Track(region, property, owner, state)
-    local item = registry[region]
-    if not item then item = {}; registry[region] = item end
+    local items = registry[region]
+    if not items then items = {}; registry[region] = items end
     local binding = GUF.Runtime.Current()
-    item[property] = { owner = owner or binding and binding.owner, state = state }
+    owner = owner or binding and binding.owner
+    local item = items[property]
+    if item and item.owner == owner and item.state == state then return state end
+    -- Each structural stage needs only this owner's writer guards. Reuse the
+    -- same record on replacement so the index never retains retired states.
+    if item then
+        local previous = writersByOwner[item.owner or unowned]
+        if previous then previous[item] = nil end
+    else
+        item = {}
+        items[property] = item
+        if GUF.performance then GUF.performance.count("new property " .. property) end
+    end
+    item.owner, item.state = owner, state
+    if state ~= owner and property ~= "nativeSize" and property ~= "layoutGeometry" and property ~= "alpha" then
+        local key = owner or unowned
+        local writers = writersByOwner[key]
+        if not writers then writers = {}; writersByOwner[key] = writers end
+        writers[item] = true
+    end
     return state
 end
 
@@ -79,9 +109,63 @@ local function combine(state)
     else state.override, state.relative = nil, nil end
 end
 
+-- Blizzard checks IsShown on the Player status and Pet attack textures,
+-- and IsVisible on stock combat feedback. Alpha zero alone leaves their
+-- per-frame opacity or vertex color animations running.
+local animated = {}
+local function registerAnimated(region, kind, label)
+    if not region or region.goodUnitFramesOwned or not region.IsObjectType
+        or not region.IsShown or not region.SetShown or not region.Show or not region.Hide then return end
+    local forbidden = region.IsForbidden and region:IsForbidden()
+    if GUF.Secret(forbidden) or forbidden or not region:IsObjectType(kind) then return end
+    animated[region] = label
+end
+
+function Properties.RegisterAnimatedRegions(entry)
+    if entry.unit == "player" and entry.main then
+        registerAnimated(entry.main.StatusTexture, "Texture", "player status")
+    elseif entry.unit == "pet" then
+        registerAnimated(PetAttackModeTexture, "Texture", "pet attack")
+    end
+    for _, text in pairs(entry.feedbackRegions or {}) do
+        registerAnimated(text, "FontString", entry.unit .. " feedback")
+    end
+end
+
+-- Only these cosmetic regions may follow the combined zero-alpha lease.
+-- Observe native Hide too, even while already hidden, so release restores
+-- the last requested visibility rather than the visibility at acquisition.
+local function syncAnimatedVisibility(region, state)
+    if state.override ~= 0 then
+        if state.nativeShown ~= nil then
+            Properties.Write(state, region.SetShown, region, state.nativeShown)
+            state.nativeShown = nil
+        end
+        return
+    end
+    local shown = region:IsShown()
+    if GUF.Secret(shown) or type(shown) ~= "boolean" then return end
+    if not state.visibilityHooked then
+        local function skip() return state.writing or state.nativeShown == nil end
+        local function changed(self)
+            local requested = self:IsShown()
+            if GUF.Secret(requested) or type(requested) ~= "boolean" then return end
+            state.nativeShown = requested
+            if requested then Properties.Write(state, self.Hide, self) end
+        end
+        for _, method in ipairs({ "Show", "Hide", "SetShown" }) do
+            Properties.Hook("animated/" .. animated[region], region, method, changed, skip)
+        end
+        state.visibilityHooked = true
+    end
+    if state.nativeShown == nil then state.nativeShown = shown end
+    if shown then Properties.Write(state, region.Hide, region) end
+end
+
 local function writeAlpha(region, state)
     combine(state)
     Properties.Write(state, region.SetAlpha, region, alphaValue(state))
+    if animated[region] then syncAnimatedVisibility(region, state) end
 end
 
 -- Each consumer releases only its own cosmetic lease. Absolute hides dominate
@@ -90,6 +174,8 @@ end
 function GUF.RegionAlpha(region, alpha, relative, owner, independentRelease)
     if not region or not region.SetAlpha then return end
     owner = owner or "legacy"
+    -- At 100% relative opacity let Blizzard run its native pulse unaided.
+    if animated[region] and relative and alpha == 1 then alpha = nil end
     local state = GUF.alphaStates and GUF.alphaStates[region]
     if alpha == nil and (not state or not state.leases[owner]) then return true end
     local forbidden = region.IsForbidden and region:IsForbidden()
@@ -108,14 +194,28 @@ function GUF.RegionAlpha(region, alpha, relative, owner, independentRelease)
         state.native = region:GetAlpha()
     end
     if not state.hooked then
-        Properties.Hook("alpha", region, "SetAlpha", function(self, native)
-            if state.writing then return end
-            local forbidden = self.IsForbidden and self:IsForbidden()
-            if GUF.Secret(forbidden) or forbidden then GUF.DeferRuntime("alpha-forbidden"); return end
+        -- Fixed source labels distinguish native animations without logging
+        -- any live region names or constructing strings on each callback.
+        local binding = GUF.Runtime.Current()
+        local unit = binding and binding.owner and binding.owner.unit
+        local source = animated[region] or (GUF.IsManagedUnit(unit) and unit .. "/" .. owner or owner)
+        Properties.Hook("alpha/" .. source, region, "SetAlpha", function(self, native)
             state.native = native
-            if state.override ~= nil then Properties.Write(state, self.SetAlpha, self, alphaValue(state)) end
-        end, function() return state.writing end)
+            local desired = alphaValue(state)
+            if GUF.Secret(native) or GUF.Secret(desired) or native ~= desired then
+                Properties.Write(state, self.SetAlpha, self, desired)
+            end
+        end, function() return state.writing or state.override == nil end)
         state.hooked = true
+    end
+    local previous, version = state.leases[owner], state.leaseVersions[owner]
+    if previous and previous.alpha == alpha and previous.relative == relative then
+        -- A native animation can change alpha without a SetAlpha callback.
+        local actual, desired = region:GetAlpha(), alphaValue(state)
+        if GUF.Secret(actual) or GUF.Secret(desired) or actual ~= desired then
+            Properties.Write(state, region.SetAlpha, region, desired)
+        end
+        return true
     end
     local binding = GUF.Runtime.Current()
     if binding then
@@ -129,9 +229,9 @@ function GUF.RegionAlpha(region, alpha, relative, owner, independentRelease)
             changes[owner] = nil
         elseif changes[owner] == nil then changes[owner] = state.leases[owner] or false end
     end
-    local previous, version = state.leases[owner], state.leaseVersions[owner]
-    state.leases[owner] = alpha ~= nil and { alpha = alpha, relative = relative, binding = binding } or nil
-    state.leaseVersions[owner] = binding
+    local generation = binding and binding.generation
+    state.leases[owner] = alpha ~= nil and { alpha = alpha, relative = relative, generation = generation } or nil
+    state.leaseVersions[owner] = generation
     if independentRelease and alpha == nil then
         local ok, err = pcall(writeAlpha, region, state)
         if not ok then
@@ -148,47 +248,60 @@ end
 
 local flags = { "writing", "scaleWriting", "positionWriting", "fadingWriting", "sizeWriting", "layoutWriting",
     "nameWriting", "nameColoring", "coloring", "powerColoring", "geometryWriting", "nativeAuraApplying",
-    "suppressWriting", "presentationWriting", "powerWriting", "reparenting", "textureWriting", "releasing",
+    "suppressWriting", "powerWriting", "reparenting", "textureWriting", "releasing",
     "resourceWriting", "renderWriting", "nativeHealthTextWriting", "automaticWriting", "barStyleWriting" }
 
-local function writerTables(owner, shallow)
+local function writerTables(owner)
     local result = { GUF }
     if owner then
         result[#result + 1] = owner
         for _, key in ipairs({ "nativeCastStyle", "nativeCastArtwork", "blizzardRoleArtwork", "predictions" }) do
             if owner[key] then result[#result + 1] = owner[key] end
         end
-        for _, state in ipairs(GUF.Layouts.WriterStates(owner, shallow)) do result[#result + 1] = state end
-        if not shallow then
-            for _, key in ipairs({ "textOriginals", "sizeRegions", "barStyles" }) do
-                for _, state in pairs(owner[key] or {}) do result[#result + 1] = state end
-            end
-        end
+        for _, state in ipairs(GUF.Layouts.WriterStates(owner)) do result[#result + 1] = state end
     end
-    if not shallow then
-        for _, items in pairs(registry) do
-            for _, item in pairs(items) do
-                if item.owner == owner then result[#result + 1] = item.state end
-            end
-        end
+    local writers = writersByOwner[owner or unowned]
+    if writers then
+        for item in pairs(writers) do result[#result + 1] = item.state end
     end
     return result
 end
+local function captureState(saved, state)
+    if not state then return saved end
+    for _, flag in ipairs(flags) do
+        local value = state[flag]
+        if value ~= nil then
+            saved = saved or {}
+            local values = saved[state]
+            if not values then values = {}; saved[state] = values end
+            values[flag] = value
+        end
+    end
+    return saved
+end
 
+-- Normal value events arrive without active writers. Capture only non-nil
+-- guards and avoid building inventories of every layout and native region.
+local liveStates = { "nativeCastStyle", "nativeCastArtwork", "blizzardRoleArtwork", "predictions",
+    "artisticLayout", "flatLayout", "petBlizzard" }
 function Properties.CaptureWriters(owner, shallow)
-    local saved = {}
-    for _, state in ipairs(writerTables(owner, shallow)) do
-        local values = {}
-        for _, flag in ipairs(flags) do values[flag] = state[flag] end
-        saved[state] = values
+    local saved
+    if shallow then
+        saved = captureState(saved, GUF)
+        if owner then
+            saved = captureState(saved, owner)
+            for _, key in ipairs(liveStates) do saved = captureState(saved, owner[key]) end
+        end
+    else
+        for _, state in ipairs(writerTables(owner)) do saved = captureState(saved, state) end
     end
     return saved
 end
 
 function Properties.RestoreWriters(saved, owner)
     for _, state in ipairs(writerTables(owner)) do
-        local values = saved and saved[state] or {}
-        for _, flag in ipairs(flags) do state[flag] = values[flag] end
+        local values = saved and saved[state]
+        for _, flag in ipairs(flags) do state[flag] = values and values[flag] end
     end
 end
 
@@ -199,9 +312,9 @@ function Properties.Recover(binding, owner)
         if state and not GUF.Secret(forbidden) and not forbidden then
             local changed = false
             for key, previous in pairs(changes) do
-                if state.leaseVersions[key] == binding then
+                if state.leaseVersions[key] == binding.generation then
                     state.leases[key] = previous or nil
-                    state.leaseVersions[key] = previous and previous.binding or nil
+                    state.leaseVersions[key] = previous and previous.generation or nil
                     changed = true
                 end
             end

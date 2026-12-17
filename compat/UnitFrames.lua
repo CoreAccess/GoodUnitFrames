@@ -14,31 +14,77 @@ local function path(root, ...)
     return root
 end
 
+function Client.UnitDisplayName(unit)
+    if Client.isForever and GetUnitName then
+        local player = UnitIsPlayer(unit)
+        if not Client.IsSecret(player) and player then
+            -- Read the actual parts before the client's display-name policies.
+            -- Forever supplies a surname here; Retail supplies a realm, so
+            -- this join must remain inside the Forever/player branch.
+            local readName = UnitNameUnmodified or UnitName
+            local first, surname = readName(unit)
+            if not Client.IsSecret(first) and not Client.IsSecret(surname)
+                and type(first) == "string" and first ~= "" then
+                if type(surname) == "string" and surname ~= "" then
+                    local separators = Constants and Constants.CharacterNameSeparatorConsts
+                    local separator = separators and separators.CHARACTERNAME_SURNAME_SEPARATOR or " "
+                    return first .. separator .. surname
+                end
+                return first
+            end
+            -- Opaque identities stay with the native display helper; never
+            -- inspect or concatenate their individual components in Lua.
+            return GetUnitName(unit, true)
+        end
+    end
+    return UnitName(unit)
+end
+
+-- Blizzard can put the vehicle on PlayerFrame and the player on PetFrame.
+-- Settings belong to the frame, while live unit events follow its token.
+function Client.DisplaysUnit(entry, unit)
+    if not entry or Client.IsSecret(unit) or not unit then return false end
+    local displayed = entry.frame.unit
+    return not Client.IsSecret(displayed) and (displayed or entry.unit) == unit
+end
+
+function Client.RegisterDisplayEvent(frame, event, unit)
+    if unit == "player" then frame:RegisterUnitEvent(event, "player", "vehicle")
+    elseif unit == "pet" then frame:RegisterUnitEvent(event, "pet", "player")
+    else frame:RegisterUnitEvent(event, unit) end
+end
+
 function Client.ResolveUnitFrame(unit)
     if Client.IsSecret(unit) then return nil, "restricted" end
     local frame
     if unit == "player" then frame = PlayerFrame
     elseif unit == "target" then frame = TargetFrame
+    elseif unit == "pet" then frame = PetFrame
     else return nil, "unsupported-unit" end
     if not frame then return nil, "not-ready" end
     local player = unit == "player"
-    local main = player and path(frame, "PlayerFrameContent", "PlayerFrameContentMain")
+    local main = unit == "pet" and path(frame, "PetFrameContent", "PetFrameContentMain")
+        or player and path(frame, "PlayerFrameContent", "PlayerFrameContentMain")
         or path(frame, "TargetFrameContent", "TargetFrameContentMain") or frame
-    local context = player and path(frame, "PlayerFrameContent", "PlayerFrameContentContextual")
+    local context = unit == "pet" and path(frame, "PetFrameContent", "PetFrameContentContextual")
+        or player and path(frame, "PlayerFrameContent", "PlayerFrameContentContextual")
         or path(frame, "TargetFrameContent", "TargetFrameContentContextual") or frame
-    local container = frame.PlayerFrameContainer or frame.TargetFrameContainer or frame
+    local container = frame.PlayerFrameContainer or frame.TargetFrameContainer or frame.PetFrameContainer or frame
     local healthArea = main.HealthBarsContainer or main
     local health = healthArea.HealthBar or frame.healthbar or frame.HealthBar or _G[frame:GetName() .. "HealthBar"]
     local power = path(main, "ManaBarArea", "ManaBar") or main.ManaBar or frame.manabar or frame.ManaBar
         or _G[frame:GetName() .. "ManaBar"]
-    local name = frame.name or main.Name or frame.Name or (player and PlayerName) or _G[frame:GetName() .. "Name"]
+    local name = frame.name or main.Name or frame.Name or (player and PlayerName)
+        or (unit == "pet" and PetName) or _G[frame:GetName() .. "Name"]
+    local portrait = container.PlayerPortrait or container.Portrait or frame.portrait or frame.Portrait
+        or (unit == "pet" and PetPortrait) or _G[frame:GetName() .. "Portrait"]
     local priestMana = false
     if player and Client.isRetail then
         local _, class = UnitClass("player")
         priestMana = not Client.IsSecret(class) and class == "PRIEST"
     end
     return {
-        frame = frame, unit = unit, health = health, power = power, name = name,
+        frame = frame, unit = unit, health = health, power = power, name = name, portrait = portrait,
         nameBackground = main.ReputationColor or frame.ReputationColor or frame.nameBackground
             or _G[frame:GetName() .. "NameBackground"],
         healthArea = healthArea, main = main, context = context,
@@ -79,8 +125,17 @@ function Client.ResolveAnchorFrame(unit)
     return frame, "ready"
 end
 
-function Client.IsUnmanagedUnitFrame(frame)
-    return frame and (frame == PetFrame or frame == TargetFrameToT or frame == (TargetFrame and TargetFrame.totFrame))
+-- Recursive cosmetic capture must stop at another unit's root, including the
+-- independently managed Pet when Blizzard parents it below Player.
+function Client.IsOtherUnitFrame(frame, owner)
+    return frame ~= owner and frame and (frame == PetFrame or frame == PlayerFrame or frame == TargetFrame
+        or frame == TargetFrameToT or frame == (TargetFrame and TargetFrame.totFrame))
+end
+
+-- Forever can attach a player-owned controller under the target root.
+-- Neither unit's recursive sizing or skinning pass owns its moving nodes.
+function Client.IsComboController(frame)
+    return frame and (frame == ComboFrame or frame == RogueComboPointBarFrame or frame == DruidComboPointBarFrame)
 end
 
 function Client.ResolvePlayerRoleRegions(entry)

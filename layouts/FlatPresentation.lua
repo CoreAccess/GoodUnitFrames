@@ -167,7 +167,8 @@ function GUF.SuppressFlatNative(entry)
     local resolved = GUF.Client.ResolveUnitFrame(entry.unit)
     for _, region in pairs(resolved and resolved.regions.resource or {}) do excluded[region] = true end
     local function collect(owner)
-        if not owner or owner.goodUnitFramesOwned or excluded[owner] or GUF.IsUnmanagedUnitFrame(owner) then return end
+        if not owner or owner.goodUnitFramesOwned or excluded[owner] or GUF.IsOtherUnitFrame(owner, entry.frame)
+            or GUF.Client.IsComboController(owner) then return end
         local forbidden = owner.IsForbidden and owner:IsForbidden()
         if GUF.Secret(forbidden) or forbidden then return end
         if owner.GetAuraContainer then
@@ -198,14 +199,8 @@ function GUF.SyncFlatBar(entry, kind)
     state.renderWriting = true
     local unit = entry.frame.unit or entry.unit
     local cfg = GUF.Runtime.Settings("colors", entry).frames[entry.unit]
-    local value, maximum, r, g, b
-    if kind == "health" then
-        value, maximum = UnitHealth(unit), UnitHealthMax(unit)
-        r, g, b = GUF.HealthColor(unit, cfg)
-    else
-        local powerType = UnitPowerType(unit)
-        value, maximum = UnitPower(unit, powerType), UnitPowerMax(unit, powerType)
-        r, g, b = GUF.PowerColor(unit, cfg)
+    local value, maximum, powerType = GUF.ReadBarAmounts(unit, kind)
+    if kind == "power" then
         -- Capacity is inspected only when public. Restricted amounts do not
         -- determine geometry or disappear by being treated as zero.
         local absent = number(maximum) and maximum <= 0
@@ -215,39 +210,42 @@ function GUF.SyncFlatBar(entry, kind)
             if not layoutView(entry, GUF.Runtime.Settings("layout", entry).frames[entry.unit]) then state.noPower = previous end
         end
     end
-    if cfg.healthColor == "blizzard" and kind == "health" then r, g, b = GUF.BlizzardTextureColor(entry, kind) end
-    if cfg.bars.powerMode == "blizzard" and kind == "power" then r, g, b = GUF.BlizzardTextureColor(entry, kind) end
+    local r, g, b = GUF.RenderedBarColor(entry, unit, kind, cfg, true)
     local bar = state.renderBars[kind]
     bar:SetMinMaxValues(0, maximum); bar:SetValue(value)
     GUF.TintPresentationBar(bar, r, g, b)
     bar:SetShown(kind ~= "power" or not state.noPower)
     state.renderWriting = nil
+    return value, maximum, powerType
 end
 
-function GUF.RefreshFlatName(entry)
+function GUF.RefreshFlatName(entry, valueOnly)
     local state = stateFor(entry)
     if not state or not state.active then return end
     local cfg = entry.configurationPreview and entry.presentationConfig or GUF.Runtime.Settings("text", entry).frames[entry.unit]
     local name, unit = entry.configurationPreview and entry.previewData.name, entry.frame.unit or entry.unit
     if not entry.configurationPreview then
-        name = UnitName(unit)
+        name = GUF.Client.UnitDisplayName(unit)
         name = GUF.UnitNamePart(name, cfg.nameDisplay)
     end
     local options = cfg.text.name
-    GUF.StylePresentationText(state.name, cfg, options, GUF.PresentationTextSize(cfg, "name", "flat"))
+    if not valueOnly then
+        GUF.StylePresentationText(state.name, cfg, options, GUF.PresentationTextSize(cfg, "name", "flat"))
+        state.name:ClearAllPoints()
+        state.name:SetPoint("LEFT", state.nameHost, "LEFT", 4 + options.x, options.y)
+        state.name:SetSize(math.max(1, state.geometry.barWidth * .46 - 8), math.max(state.geometry.health, cfg.nameSize + 4))
+        state.name:SetJustifyH(options.align)
+    end
     local r, g, b
     if entry.configurationPreview then r, g, b = GUF.PreviewNameColor(entry, entry.previewClassification)
     elseif cfg.nameColor == "custom" then r, g, b = unpack(cfg.customName)
     else
         local player = UnitIsPlayer(unit)
-        if cfg.nameColor == "class" and not GUF.Secret(player) and player then r, g, b = GUF.ClassColor(unit)
+        if cfg.nameColor == "class" and entry.unit == "pet" then r, g, b = GUF.ClassColor("player")
+        elseif cfg.nameColor == "class" and not GUF.Secret(player) and player then r, g, b = GUF.ClassColor(unit)
         else r, g, b = GUF.ReactionNameColor(unit) end
     end
     state.name:SetTextColor(r, g, b)
-    state.name:ClearAllPoints()
-    state.name:SetPoint("LEFT", state.nameHost, "LEFT", 4 + options.x, options.y)
-    state.name:SetSize(math.max(1, state.geometry.barWidth * .46 - 8), math.max(state.geometry.health, cfg.nameSize + 4))
-    state.name:SetJustifyH(options.align)
     state.name:SetText(name); state.name:Show()
 end
 
@@ -443,18 +441,19 @@ function GUF.FlatPresentationRole(entry, role)
     end
 end
 
-function GUF.UpdateFlatState(entry)
+function GUF.UpdateFlatState(entry, indicatorsOnly, refreshPortrait)
     local state = entry.flatLayout
     if not state or not state.active then return end
-    GUF.SuppressFlatNative(entry)
-    GUF.SyncFlatBar(entry, "health"); GUF.SyncFlatBar(entry, "power")
-    GUF.RefreshFlatName(entry)
+    if not indicatorsOnly then
+        GUF.SuppressFlatNative(entry)
+        GUF.SyncFlatBar(entry, "health"); GUF.SyncFlatBar(entry, "power")
+    end
+    GUF.RefreshFlatName(entry, indicatorsOnly)
     local unit = entry.frame.unit or entry.unit
     local exists = UnitExists(unit)
     if not GUF.Secret(exists) and not exists then return end
-    if state.geometry.portrait > 0 then GUF.SetArtisticPortraitTexture(state.portrait, unit) end
+    if refreshPortrait ~= false and state.geometry.portrait > 0 then GUF.SetArtisticPortraitTexture(state.portrait, unit) end
     indicators(entry)
-    GUF.UpdateComboPoints(entry)
 end
 
 function GUF.ApplyFlatLayout(entry)

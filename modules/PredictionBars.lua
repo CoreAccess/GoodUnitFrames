@@ -154,9 +154,10 @@ local function applyMasks(bar, sources)
 end
 
 local function refreshMasks(state, health)
-    -- Geometry/media writes and new regions wait for the existing public
-    -- refresh tick after combat/Edit Mode. Amount updates keep their renderer.
-    if GUF.Restricted() or GUF.editing then return end
+    -- Only a media/identity/geometry change can alter these attachments.
+    -- Retain the request until combat or Edit Mode ends.
+    if GUF.Restricted() or GUF.editing then state.masksPending = true; return end
+    state.masksPending = nil
     local fill = health:GetStatusBarTexture()
     if not fill then return end
     local count = 0
@@ -178,29 +179,30 @@ local function refreshMasks(state, health)
 end
 
 local function createPrediction(entry)
-    local state = { bars = {}, native = {} }
-    entry.predictions = state
-    local health = GUF.ArtisticBarHost(entry, "health")
-    state.textLayer = GUF.Runtime.CreateFrame("Frame", nil, health ~= entry.health and entry.frame or entry.health)
-    state.textLayer.goodUnitFramesOwned = true
-    state.textLayer:SetAllPoints(GUF.ArtisticBarHost(entry, "health"))
-    state.textHost = health
+    local state = entry.predictions
     if CreateUnitHealPredictionCalculator then
         state.calc = CreateUnitHealPredictionCalculator()
         state.calc:SetHealAbsorbMode(1)
     end
     for _, kind in ipairs(kinds) do
-        local clip = createClip(entry.frame)
-        local item = { clip = clip, bar = createBar(clip) }
-        if kind == "incAbsorb" then
-            item.fullClip = createClip(entry.frame)
-            item.fullBar = createBar(item.fullClip)
-        end
+        local item = state.bars[kind] or {}
         state.bars[kind] = item
+        item.clip = item.clip or createClip(entry.frame)
+        item.bar = item.bar or createBar(item.clip)
+        if kind == "incAbsorb" then
+            item.fullClip = item.fullClip or createClip(entry.frame)
+            item.fullBar = item.fullBar or createBar(item.fullClip)
+        end
     end
-    GUF.NativeProperties.HookScript("PredictionBars:script:1", entry.health, "OnSizeChanged", function() state.dirty = true end)
-    GUF.NativeProperties.Hook("PredictionBars:1", entry.health, "SetStatusBarTexture", function() state.dirty = true end)
-    GUF.NativeProperties.Hook("PredictionBars:2", entry.health, "SetFrameLevel", function() state.dirty = true end)
+    local function geometryChanged()
+        state.dirty = true
+        if not entry.barStyleWriting and not entry.layoutWriting and not entry.sizeWriting then
+            GUF.QueueUnitRefresh(entry, "prediction")
+        end
+    end
+    GUF.NativeProperties.HookScript("PredictionBars:script:1", entry.health, "OnSizeChanged", geometryChanged)
+    GUF.NativeProperties.Hook("PredictionBars:1", entry.health, "SetStatusBarTexture", geometryChanged)
+    GUF.NativeProperties.Hook("PredictionBars:2", entry.health, "SetFrameLevel", geometryChanged)
     state.created = true
     GUF.Runtime.Constructed()
     return state
@@ -217,7 +219,7 @@ function GUF.LayerHealthText(entry, text)
     text:SetParent(parent)
 end
 
-local function layout(entry)
+local function bindTextLayer(entry)
     local state, health = entry.predictions, GUF.ArtisticBarHost(entry, "health")
     local level = health:GetFrameLevel()
     if GUF.Secret(level) then return false end
@@ -236,12 +238,36 @@ local function layout(entry)
     end
     -- SetParent can reset inherited ordering during a layout switch. The
     -- final text level must be assigned after its parent has been reconciled.
-    if changedHost or state.textStrata ~= strata or state.textLevel ~= level then
+    local actual = state.textLayer:GetFrameLevel()
+    if changedHost or state.textStrata ~= strata or state.textLevel ~= level
+        or (not GUF.Secret(actual) and actual ~= level + #kinds + 1) then
         if GUF.Restricted() or GUF.editing then GUF.DeferRuntime("native-readiness"); return false end
         state.textLayer:SetFrameStrata(strata)
         state.textLayer:SetFrameLevel(level + #kinds + 1)
         state.textStrata, state.textLevel = strata, level
     end
+    return true, level
+end
+
+-- Text must be usable even with no target, or when prediction setup fails.
+-- Give it a separate lifetime from the calculator and overlay allocations.
+function GUF.PrepareHealthTextLayer(entry)
+    local state = entry.predictions or { bars = {}, native = {} }
+    entry.predictions = state
+    if not state.textLayer then
+        local health = GUF.ArtisticBarHost(entry, "health")
+        state.textLayer = GUF.Runtime.CreateFrame("Frame", nil, health ~= entry.health and entry.frame or entry.health)
+        state.textLayer:SetAllPoints(health)
+        state.textHost = health
+        GUF.Runtime.Constructed()
+    end
+    if not bindTextLayer(entry) then GUF.QueueRecovery("prediction-text-layer", entry) end
+end
+
+local function layout(entry)
+    local state, health = entry.predictions, GUF.ArtisticBarHost(entry, "health")
+    local ready, level = bindTextLayer(entry)
+    if not ready then return false end
     local width, height = health:GetWidth(), health:GetHeight()
     if GUF.Secret(width) or GUF.Secret(height) or width <= 0 or height <= 0 then return false end
     local fill = health:GetStatusBarTexture()
@@ -302,29 +328,39 @@ local function hideBars(state)
     end
 end
 
-function GUF.UpdatePredictionBars(entry)
+function GUF.UpdatePredictionBars(entry, refreshSkin)
     local state = entry.predictions
-    if not state then return end
+    if not state or not state.created then return end
+    local bars = GUF.Runtime.Settings("predictions", entry).frames[entry.unit].bars
+    if not bars.incHeal.enabled and not bars.incAbsorb.enabled and not bars.healAbsorb.enabled then
+        if state.dirty and bindTextLayer(entry) then state.dirty = nil end
+        if not state.disabled then hideBars(state) end
+        state.disabled, state.masksPending = true, nil
+        return
+    end
+    state.disabled = nil
     local shown = entry.frame:IsVisible()
     if not GUF.Secret(shown) and not shown then state.dirty = true; return end
     local unit = entry.frame.unit or entry.unit
-    if not UnitExists(unit) then hideBars(state); return end
-    local health = GUF.ArtisticBarHost(entry, "health")
-    local texture, atlas = predictionTexture(health)
-    if texture ~= state.healthTexture or atlas ~= state.healthAtlas then state.dirty = true end
-    if state.dirty and not layout(entry) then hideBars(state); return end
-    -- Native primary masks can settle/change independently of Health media.
-    -- Keep all three overlays, including the full-health shield, in that shape.
-    refreshMasks(state, health)
-    local bars = GUF.Runtime.Settings("predictions", entry).frames[entry.unit].bars
-    if not bars.incHeal.enabled and not bars.incAbsorb.enabled and not bars.healAbsorb.enabled then hideBars(state); return end
-    local calc, amounts, maximum = state.calc, {}, UnitHealthMax(unit)
+    local exists = UnitExists(unit)
+    if not GUF.Secret(exists) and not exists then hideBars(state); return end
+    if state.dirty or refreshSkin or (state.masksPending and not GUF.Restricted()) then
+        local health = GUF.ArtisticBarHost(entry, "health")
+        if not state.dirty then
+            local texture, atlas = predictionTexture(health)
+            if texture ~= state.healthTexture or atlas ~= state.healthAtlas then state.dirty = true end
+        end
+        if state.dirty and not layout(entry) then hideBars(state); return end
+        refreshMasks(state, health)
+    end
+    local calc, amounts, maximum = state.calc, {}
     if calc and UnitGetDetailedHealPrediction and pcall(UnitGetDetailedHealPrediction, unit, "player", calc) then
         maximum = calc:GetMaximumHealth()
         amounts.incHeal = calc:GetTotalIncomingHeals()
         amounts.incAbsorb = calc:GetTotalDamageAbsorbs()
         amounts.healAbsorb = calc:GetTotalHealAbsorbs()
     else
+        maximum = UnitHealthMax(unit)
         amounts.incHeal, amounts.incAbsorb, amounts.healAbsorb = 0, 0, 0
         if UnitGetIncomingHeals then amounts.incHeal = UnitGetIncomingHeals(unit) end
         if UnitGetTotalAbsorbs then amounts.incAbsorb = UnitGetTotalAbsorbs(unit) end
@@ -335,7 +371,7 @@ function GUF.UpdatePredictionBars(entry)
     end
     local full, missing = healthAlphas(unit, maximum)
     for _, kind in ipairs(kinds) do
-        local cfg, item, amount = GUF.Runtime.Settings("predictions", entry).frames[entry.unit].bars[kind], state.bars[kind], amounts[kind]
+        local cfg, item, amount = bars[kind], state.bars[kind], amounts[kind]
         local visible = cfg.enabled
         if not GUF.Secret(amount) then visible = visible and amount > 0 end
         if not GUF.Secret(maximum) then visible = visible and maximum > 0 end
@@ -366,8 +402,9 @@ end
 
 function GUF.ApplyPredictionBars(entry)
     if not entry.health then return end
+    if not entry.predictions or not entry.predictions.textLayer then GUF.PrepareHealthTextLayer(entry) end
     local state = entry.predictions
-    if not state or not state.created then state = createPrediction(entry) end
+    if not state.created then state = createPrediction(entry) end
     state.dirty = true
     for _, owner in ipairs({ entry.health, entry.healthArea, entry.frame }) do
         for _, key in ipairs(nativeKeys) do
@@ -379,25 +416,6 @@ function GUF.ApplyPredictionBars(entry)
     -- suppressed even when all three addon overlays are turned off.
     for region in pairs(state.native) do leaseAlpha(region, 0) end
     GUF.UpdatePredictionBars(entry)
-    if not state.events then
-        state.events = GUF.Runtime.CreateFrame("Frame", nil, entry.frame)
-        for _, event in ipairs({ "UNIT_HEALTH", "UNIT_MAXHEALTH", "UNIT_HEAL_PREDICTION",
-            "UNIT_ABSORB_AMOUNT_CHANGED", "UNIT_HEAL_ABSORB_AMOUNT_CHANGED" }) do
-            state.events:RegisterUnitEvent(event, entry.unit)
-        end
-        for _, event in ipairs({ "PLAYER_TARGET_CHANGED", "UNIT_TARGET", "UNIT_PET", "PLAYER_ENTERING_WORLD" }) do
-            state.events:RegisterEvent(event)
-        end
-        state.events:SetScript("OnEvent", function() GUF.UpdatePredictionBars(entry) end)
-        state.events:SetScript("OnShow", function() state.dirty = true; GUF.UpdatePredictionBars(entry) end)
-        local elapsed = 0
-        state.events:SetScript("OnUpdate", function(_, delta)
-            elapsed = elapsed + delta
-            if elapsed < .2 then return end
-            elapsed = 0
-            GUF.UpdatePredictionBars(entry)
-        end)
-    end
 end
 
 -- Synthetic amounts share the live prediction media policy, never its data channel.

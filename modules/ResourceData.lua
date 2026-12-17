@@ -94,8 +94,8 @@ function GUF.UsesSegmentedResources(unit, preview)
 end
 
 
-function GUF.SegmentedResourceCapacity(otherForms, entry, preview)
-    local kind, source = GUF.SegmentedResourceSource(entry.unit, preview)
+function GUF.SegmentedResourceCapacity(otherForms, entry, preview, kind, source, reuse)
+    if not kind then kind, source = GUF.SegmentedResourceSource(entry.unit, preview) end
     if not kind then return end
     local retail = GUF.RetailResourceDefinition(kind)
     local runes = kind == "runes"
@@ -135,6 +135,9 @@ function GUF.SegmentedResourceCapacity(otherForms, entry, preview)
         local energy = Enum and Enum.PowerType and Enum.PowerType.Energy or 3
         if GUF.Secret(powerType) or powerType ~= energy then return end
     end
+    -- Reuse public point topology only on amount events. Max power, forms,
+    -- vehicles, talent changes and layout passes always re-query the API.
+    if reuse and entry.segmentedCapacity then return entry.segmentedCapacity end
     local powerType = GUF.SegmentedResourcePowerType(kind)
     local ok, maximum = pcall(UnitPowerMax, source, powerType)
     if not ok then entry.segmentedCapacity = nil; return end
@@ -164,6 +167,10 @@ function GUF.ReadSegmentedResource(kind, source, entry, maximum)
     end
     -- GetRuneCooldown has no unit argument; foreign DKs never borrow it.
     if kind == "runes" and source == "player" then return GUF.ReadRetailRunes(maximum) end
-    if GUF.LegacyTargetCombo(entry.unit, kind, source) then return pcall(GetComboPoints, "player", "target") end
+    -- Both Forever class bars use Blizzard's TargetBoundComboPointBarMixin.
+    -- Druid still displays the count on Player, but the amount follows Target.
+    if GUF.isForever and kind == "combo" and source == "player" and GetComboPoints then
+        return pcall(GetComboPoints, "player", "target")
+    end
     return pcall(UnitPower, source, GUF.SegmentedResourcePowerType(kind))
 end

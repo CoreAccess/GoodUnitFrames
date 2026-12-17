@@ -25,11 +25,11 @@ function UI.UnitContext(window)
             if keys[1] == "position" and not GUF.db.frames[unit].position.enabled then return position[keys[2]] end
             local root, key = target(keys)
             if #keys == 3 and keys[1] == "indicators" and GUF.IsPortraitIndicator(keys[2])
-                and GUF.db.general.frameStyle == "artistic" then
+                and GUF.UnitLayout(unit) == "artistic" then
                 if key == "size" then return GUF.PortraitIndicatorSize(unit, keys[2]) end
                 if key == "point" and (root[key] == nil or root[key] == "DEFAULT") then return "CENTER" end
             end
-            if #keys == 3 and keys[1] == "indicators" and GUF.db.general.frameStyle == "flat" then
+            if #keys == 3 and keys[1] == "indicators" and GUF.UnitLayout(unit) == "flat" then
                 if key == "size" then return root[key] > 0 and root[key] or 18 end
                 if key == "point" and root[key] == "DEFAULT" then return GUF.flatIndicatorPoints[keys[2]] or "CENTER" end
                 if key == "anchorPoint" and not root[key] then
@@ -43,15 +43,15 @@ function UI.UnitContext(window)
                 local width, height = GUF.CastBarDimensions(unit)
                 return key == "width" and width or height
             end
-            if #keys == 2 and keys[1] == "bars" and key == "width" and GUF.db.general.frameStyle ~= "flat" then
+            if #keys == 2 and keys[1] == "bars" and key == "width" and GUF.UnitLayout(unit) ~= "flat" then
                 local width = GUF.ArtisticBarSize(unit, "health")
                 return width
             end
-            if #keys == 3 and keys[1] == "bars" and key == "height" and GUF.db.general.frameStyle ~= "flat" and (keys[2] == "healthSize" or keys[2] == "powerSize") then
+            if #keys == 3 and keys[1] == "bars" and key == "height" and GUF.UnitLayout(unit) ~= "flat" and (keys[2] == "healthSize" or keys[2] == "powerSize") then
                 local _, height = GUF.ArtisticBarSize(unit, keys[2] == "healthSize" and "health" or "power")
                 return height
             end
-            if #keys == 1 and (key == "width" or key == "height") and GUF.db.general.frameStyle == "artistic" then
+            if #keys == 1 and (key == "width" or key == "height") and GUF.UnitLayout(unit) == "artistic" then
                 return GUF.FrameDimension(unit, key)
             end
             if (key == "width" or key == "height") and #keys == 1
@@ -81,18 +81,18 @@ function UI.UnitContext(window)
                 value = math.max(minimum, math.min(maximum, value))
             end
             if #keys == 1 and (keys[1] == "width" or keys[1] == "height") and not GUF.CanResizeFrames() then return end
-            if #keys == 2 and keys[1] == "bars" and keys[2] == "width" and GUF.db.general.frameStyle ~= "flat" then
-                if GUF.db.general.frameStyle ~= "artistic" or (unit ~= "player" and unit ~= "target") then return end
+            if #keys == 2 and keys[1] == "bars" and keys[2] == "width" and GUF.UnitLayout(unit) ~= "flat" then
+                if GUF.UnitLayout(unit) ~= "artistic" or not GUF.IsManagedUnit(unit) then return end
                 local minimum, maximum = GUF.ArtisticBarLimits(unit, "health")
                 value = math.max(minimum, math.min(maximum, value))
             end
-            if #keys == 3 and keys[1] == "bars" and keys[3] == "height" and GUF.db.general.frameStyle ~= "flat" and (keys[2] == "healthSize" or keys[2] == "powerSize") then
-                if GUF.db.general.frameStyle ~= "artistic" or (unit ~= "player" and unit ~= "target") then return end
+            if #keys == 3 and keys[1] == "bars" and keys[3] == "height" and GUF.UnitLayout(unit) ~= "flat" and (keys[2] == "healthSize" or keys[2] == "powerSize") then
+                if GUF.UnitLayout(unit) ~= "artistic" or not GUF.IsManagedUnit(unit) then return end
                 local kind = keys[2] == "healthSize" and "health" or "power"
                 local _, _, minimum, maximum = GUF.ArtisticBarLimits(unit, kind)
                 value = math.max(minimum, math.min(maximum, value))
             end
-            local barHeight = GUF.db.general.frameStyle == "artistic" and #keys == 3 and ((keys[1] == "artistic" and keys[2] == "playerGeometry" and keys[3] == "header")
+            local barHeight = GUF.UnitLayout(unit) == "artistic" and #keys == 3 and ((keys[1] == "artistic" and keys[2] == "playerGeometry" and keys[3] == "header")
                 or (keys[1] == "bars" and keys[3] == "height" and (keys[2] == "healthSize" or keys[2] == "powerSize")))
             -- Capture the effective width before the height changes the fitted
             -- portrait diameter. The stored bars.width may predate that fit.
@@ -125,7 +125,7 @@ function UI.UnitContext(window)
                 for _, options in pairs(active.text) do options.nativeStyle = false end
             elseif keys[1] == "nameSize" then active.text.name.nativeStyle = false end
             if keys[1] == "fading" then active.fading.native = false end
-            if (unit == "player" or unit == "target") and GUF.db.general.frameStyle == "artistic" and keys[1] == "bars" then
+            if GUF.IsManagedUnit(unit) and GUF.UnitLayout(unit) == "artistic" and keys[1] == "bars" then
                 local geometry = GUF.db.frames[unit].artistic.playerGeometry
                 if #keys == 2 and key == "width" then geometry.width = value + GUF.ArtisticBasePortraitWidth(unit) + 6 end
                 if #keys == 3 and key == "height" then
@@ -152,7 +152,7 @@ end
 
 local function canCopyFrom(source, destination)
     local cfg = GUF.db.frames[source]
-    return source ~= destination and cfg ~= nil
+    return source ~= destination and cfg ~= nil and GUF.UnitLayout(source) == GUF.UnitLayout(destination)
 end
 
 local function copySettings(source, destination)

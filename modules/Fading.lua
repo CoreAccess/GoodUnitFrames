@@ -1,5 +1,9 @@
 local _, GUF = ...
 
+local driver = CreateFrame("Frame")
+driver:Hide()
+driver:SetScript("OnUpdate", function(_, delta) GUF.UpdateFading(delta) end)
+
 local function number(value)
     return not GUF.Secret(value) and type(value) == "number" and value == value and math.abs(value) ~= math.huge
 end
@@ -85,6 +89,7 @@ local function render(entry, input, delta, request)
     if animation then
         animation.value, animation.start, animation.target = value, start, target
         animation.elapsed, animation.duration = elapsed, duration
+        if elapsed < duration and not driver:IsShown() then driver:Show() end
     end
     entry.fade = animation
     entry.fadingEnvironment = GUF.editing and "edit" or InCombatLockdown() and "combat" or "inactive"
@@ -114,7 +119,8 @@ function GUF.ApplyFadingRequest(request)
 end
 
 function GUF.UpdateFading(delta)
-    if not GUF.db then return end
+    if not GUF.db then driver:Hide(); return end
+    local active = false
     for _, unit in ipairs(GUF.order) do
         local entry = GUF.frames[unit]
         if entry then
@@ -123,8 +129,12 @@ function GUF.UpdateFading(delta)
                 local environment = GUF.editing and "edit" or InCombatLockdown() and "combat" or "inactive"
                 local animation = entry.fade
                 if input.fading.enabled and (entry.fadingEnvironment ~= environment
-                    or animation and animation.elapsed < animation.duration) then render(entry, input, delta) end
+                    or animation and animation.elapsed < animation.duration) then
+                    if render(entry, input, delta) == "applied" and entry.fade
+                        and entry.fade.elapsed < entry.fade.duration then active = true end
+                end
             else GUF.QueueRecovery("fading-input", entry) end
         end
     end
+    if not active then driver:Hide() end
 end

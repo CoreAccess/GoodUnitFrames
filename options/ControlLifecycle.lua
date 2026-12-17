@@ -8,6 +8,7 @@ function UI.PageLease(window, content)
     window = window or GUF.options
     return { window = window, content = content, profile = GUF.db,
         layout = GUF.db and GUF.db.general.frameStyle,
+        petLayout = GUF.db and GUF.UnitLayout("pet"),
         generation = window and window.buildGeneration, session = window and window.controlSession }
 end
 
@@ -15,6 +16,7 @@ function UI.IsCurrent(lease)
     local window = lease and lease.window
     return window and window:IsShown() and GUF.db == lease.profile
         and GUF.db.general.frameStyle == lease.layout
+        and GUF.UnitLayout("pet") == lease.petLayout
         and window.controlSession == lease.session
         and window.buildGeneration == lease.generation
         and (not lease.content or window.content == lease.content and lease.content:IsShown())

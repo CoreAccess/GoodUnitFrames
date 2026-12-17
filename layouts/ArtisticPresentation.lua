@@ -5,7 +5,7 @@ local function create(unit, parent)
     local frame, state = entry.frame, entry.specimenState
     state.active, state.playerRefinement, state.circular = true, unit == "player", true
     entry.artisticLayout = state
-    state.housing = GUF.CreateArtisticHousing(frame, unit == "player" or unit == "target", true, unit, true)
+    state.housing = GUF.CreateArtisticHousing(frame, GUF.IsManagedUnit(unit), true, unit, true)
     state.housing:SetFrameLevel(40)
     state.nameStrip = GUF.CreateArtisticNameHeader(frame, unit)
     state.nameArea = CreateFrame("Frame", nil, state.nameStrip)
@@ -72,7 +72,7 @@ local function render(entry, options, context)
         frame:ClearAllPoints()
         frame:SetPoint("TOPLEFT", frame:GetParent(), "TOPLEFT", 0, 0)
     end
-    local header = (unit == "player" or unit == "target") and cfg.artistic.playerGeometry.header or 15 * state.scale
+    local header = GUF.IsManagedUnit(unit) and cfg.artistic.playerGeometry.header or 15 * state.scale
     local healthY = state.healthY
     local powerY = healthY - state.healthRowHeight
     local powerHeight = state.powerFillHeight

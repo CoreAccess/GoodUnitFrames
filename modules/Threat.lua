@@ -141,9 +141,6 @@ function GUF.ApplyThreat()
         frame.text = frame.text or frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         frame.text:SetPoint("CENTER")
         GUF.threat = frame
-        GUF.NativeProperties.HookScript("Threat:script:1", entry.frame, "OnShow", function()
-            if GUF.Restricted() then GUF.DeferRuntime("native-readiness") else GUF.ApplyThreat() end
-        end)
         frame.created = true
         GUF.Runtime.Constructed()
     end
@@ -166,6 +163,7 @@ function GUF.ApplyThreat()
         if GUF.artisticThreat then GUF.artisticThreat:Hide() end
     end
     if not cfg.enabled then threatVisible(frame, entry, false); return end
+    frame.boundGeometry = nil
     if not artistic then GUF.StyleThreatText(entry, frame, cfg.width, cfg.height) end
     if not positionThreat(frame, entry, cfg) then threatVisible(frame, entry, false); return end
     GUF.UpdateThreat()
@@ -197,8 +195,7 @@ function GUF.UpdateThreat()
     end
     -- Use the captured Name-row placement; Blizzard's separate panel still
     -- follows its native name area as that layout settles.
-    -- The existing periodic update retries deferred placement; do not force a
-    -- full addon reapply or reuse offsets computed for another native layout.
+    -- Target visibility and threat notifications retry deferred placement.
     if not positionThreat(frame, entry, cfg) then threatVisible(frame, entry, false); return end
     -- Always use scaled threat: 100% is the aggro threshold. Retired saved
     -- percentage/zero-display preferences must not change this policy.

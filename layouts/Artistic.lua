@@ -3,13 +3,13 @@ local _, GUF = ...
 GUF.Layouts.Register({
     id = "artistic", title = "Artistic", order = 20,
     description = "Class and Monster Specific Artwork. Flexible Bars. Highly Customizable",
-    units = { player = true, target = true },
+    units = { player = true, target = true, pet = true },
     defaults = GUF.factoryLayoutDefaults.artistic,
     allowSize = false,
     scale = { minimum = .75, maximum = 1.5, step = .01, nativeSetting = false },
     capabilities = function(unit)
         return { artwork = true, design = unit == "player" or unit == "target",
-            barGeometry = unit == "player" or unit == "target", levelIndicator = false,
+            barGeometry = GUF.IsManagedUnit(unit), levelIndicator = false,
             classResources = GUF.UsesSegmentedResources(unit, true),
             roleIndicator = unit == "player" or unit == "target", raid = true,
             classification = unit == "target", threatRotation = false,

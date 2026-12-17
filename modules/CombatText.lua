@@ -16,42 +16,59 @@ function GUF.CombatFeedbackFontSize(cfg)
 end
 
 local function clearFeedback(frame)
-    frame.feedbackPreview = nil
-    frame.feedbackStartTime = nil
-    frame.feedbackElapsed = 0
+    frame.feedbackPreview, frame.feedbackStartTime = nil, nil
+    frame.motion:Stop()
+    frame.fade:Stop()
     frame.feedbackText:SetText("")
     frame.feedbackText:SetAlpha(0)
-    frame.feedbackText:SetPoint("CENTER", frame, "CENTER", 0, 0)
-    frame:SetScript("OnUpdate", nil)
 end
 
-local function updateFeedback(frame, elapsed)
-    if frame.runtimeEntry and not GUF.Runtime.IsBinding(frame.runtimeBinding, "combatText", frame.runtimeEntry) then
-        clearFeedback(frame); return
+-- The formatter owns the message, including opaque values. Blizzard drives
+-- both animations, so hits never require a Lua frame callback or reanchor.
+local function prepareAnimations(frame)
+    local fade = frame.feedbackText:CreateAnimationGroup()
+    local appear = fade:CreateAnimation("Alpha")
+    appear:SetOrder(1)
+    appear:SetFromAlpha(0)
+    appear:SetToAlpha(1)
+    appear:SetDuration(fadeIn)
+    appear:SetEndDelay(hold)
+    local disappear = fade:CreateAnimation("Alpha")
+    disappear:SetOrder(2)
+    disappear:SetFromAlpha(1)
+    disappear:SetToAlpha(0)
+    disappear:SetDuration(fadeOut)
+    frame.fade = fade
+    frame.motion = frame:CreateAnimationGroup()
+    frame.rise = frame.motion:CreateAnimation("Translation")
+    frame.rise:SetDuration(duration)
+    if frame.previewOnly then
+        frame.motion:SetLooping("REPEAT")
+        fade:SetLooping("REPEAT")
+    else
+        fade:SetScript("OnFinished", function()
+            frame.feedbackStartTime = nil
+            frame.feedbackText:SetAlpha(0)
+            frame.feedbackText:SetText("")
+        end)
     end
-    -- The formatter owns the opaque combat message. This owned renderer owns
-    -- its lifetime, alpha and motion using public elapsed time only.
-    frame.feedbackElapsed = frame.feedbackElapsed + elapsed
-    local age = frame.feedbackElapsed
-    if age >= duration then clearFeedback(frame); return end
-    local alpha = age < fadeIn and age / fadeIn
-        or age < fadeIn + hold and 1 or (duration - age) / fadeOut
-    frame.feedbackText:SetAlpha(alpha)
-    local progress = age / duration
-    frame.feedbackText:SetPoint("CENTER", frame, "CENTER", 0, frame.feedbackRise * progress)
+end
+
+local function playFeedback(frame)
+    frame.motion:Stop()
+    frame.fade:Stop()
+    frame.feedbackText:SetAlpha(1)
+    frame.rise:SetOffset(0, frame.feedbackRise)
+    frame.motion:Play()
+    frame.fade:Play()
 end
 
 local function feedbackEvent(entry, self, action, ...)
     local cfg = GUF.Runtime.Settings("combatText", entry).frames[entry.unit]
     if not cfg.combatText.enabled or not self:IsVisible() then return end
-    -- Opaque combat values go directly to Blizzard's supported text renderer.
     CombatFeedback_OnCombatEvent(self, action, ...)
-    self.feedbackElapsed = 0
-    self.feedbackText:SetAlpha(0)
-    self.feedbackText:SetPoint("CENTER", self, "CENTER", 0, 0)
-    self:SetScript("OnUpdate", updateFeedback)
+    playFeedback(self)
 end
-
 local function createFeedback(entry)
     local frame = GUF.Runtime.CreateFrame("Frame", nil, entry.frame)
     frame.goodUnitFramesOwned = true
@@ -61,9 +78,12 @@ local function createFeedback(entry)
     frame.feedbackText = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     frame.feedbackText.goodUnitFramesOwned = true
     frame.feedbackText:SetPoint("CENTER")
+    frame.previewOnly = entry.optionsPreview == true or entry.configurationPreview == true
+    prepareAnimations(frame)
     frame:SetScript("OnHide", clearFeedback)
-    frame:SetScript("OnEvent", function(self, event, _, action, ...)
+    frame:SetScript("OnEvent", function(self, event, unit, action, ...)
         if event ~= "UNIT_COMBAT" then clearFeedback(self); return end
+        if not GUF.Client.DisplaysUnit(entry, unit) then return end
         if not GUF.Runtime.IsBinding(self.runtimeBinding, "combatText", entry) then return end
         GUF.Runtime.Refresh(entry, "combatText", feedbackEvent, entry, self, action, ...)
     end)
@@ -94,22 +114,6 @@ local function styleFeedback(entry, frame)
     frame:SetPoint("CENTER", GUF.Presentation.Role(entry, "health") or entry.health or entry.frame, settings.point, settings.x / style.scale, settings.y / style.scale)
 end
 
-local function startPreviewFeedback(frame)
-    frame.feedbackElapsed = 0
-    frame.feedbackText:SetText("-1,250")
-    frame.feedbackText:SetTextColor(1, .15, .15)
-    frame.feedbackText:SetAlpha(0)
-    frame.feedbackText:SetPoint("CENTER", frame, "CENTER", 0, 0)
-end
-
-local function updatePreviewFeedback(frame, elapsed)
-    if frame.feedbackElapsed + elapsed >= duration then
-        startPreviewFeedback(frame)
-    else
-        updateFeedback(frame, elapsed)
-    end
-end
-
 function GUF.PreviewCombatText(entry, shown)
     -- Interactive specimens only: never register events or touch native feedback.
     if not entry.optionsPreview then return end
@@ -130,10 +134,12 @@ function GUF.PreviewCombatText(entry, shown)
     frame.previewBounds:SetPoint("BOTTOM", frame, "CENTER", 0, -frame.feedbackFontHeight)
     frame.previewBounds:SetSize(frame.feedbackFontHeight * 6, frame.feedbackRise + frame.feedbackFontHeight * 2)
     frame:Show()
-    if not frame.feedbackPreview then
+    if not frame.feedbackPreview or frame.previewRise ~= frame.feedbackRise then
         frame.feedbackPreview = true
-        startPreviewFeedback(frame)
-        frame:SetScript("OnUpdate", updatePreviewFeedback)
+        frame.previewRise = frame.feedbackRise
+        frame.feedbackText:SetText("-1,250")
+        frame.feedbackText:SetTextColor(1, .15, .15)
+        playFeedback(frame)
     end
 end
 
@@ -151,9 +157,12 @@ function GUF.ApplyCombatText(entry)
     frame:UnregisterAllEvents()
     if not enabled then frame:Hide(); clearFeedback(frame); return end
     styleFeedback(entry, frame)
-    frame:RegisterUnitEvent("UNIT_COMBAT", entry.unit)
-    if entry.unit == "target" or entry.unit == "targettarget" then frame:RegisterEvent("PLAYER_TARGET_CHANGED") end
-    if entry.unit == "targettarget" then frame:RegisterUnitEvent("UNIT_TARGET", "target") end
+    GUF.Client.RegisterDisplayEvent(frame, "UNIT_COMBAT", entry.unit)
+    if entry.unit == "target" then frame:RegisterEvent("PLAYER_TARGET_CHANGED")
+    else
+        frame:RegisterUnitEvent("UNIT_ENTERED_VEHICLE", "player")
+        frame:RegisterUnitEvent("UNIT_EXITED_VEHICLE", "player")
+    end
     if entry.unit == "pet" then frame:RegisterUnitEvent("UNIT_PET", "player") end
     frame:Show()
 end

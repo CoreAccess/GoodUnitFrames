@@ -4,10 +4,7 @@ local function leaseAlpha(region, value, relative, independentRelease)
     return GUF.RegionAlpha(region, value, relative, "NativeCastBar", independentRelease)
 end
 local unpack = unpack or table.unpack
-local entries, pending = {}, {}
-local driver = GUF.Runtime.CreateFrame("Frame")
-driver.goodUnitFramesOwned = true
-driver:Hide()
+local pending, queued = {}, false
 
 local function number(value)
     return not GUF.Secret(value) and type(value) == "number" and value == value and math.abs(value) ~= math.huge
@@ -178,10 +175,19 @@ function GUF.LayoutCastLabels(entry, bar, name, time, source)
     name:SetJustifyH(cfg.name.point); name:SetShown(cfg.name.enabled)
 end
 
+local function flushNativeCasts()
+    queued = false
+    for entry, token in pairs(pending) do
+        pending[entry] = nil
+        if GUF.Runtime.IsBinding(token, "cast", entry) then GUF.ApplyNativeCastBar(entry) end
+    end
+end
+
 function GUF.QueueNativeCastRefresh(entry)
     if entry.nativeCastStyle and entry.nativeCastStyle.writing then return end
     if not GUF.UsesNativeCastBar(entry) and not (entry.nativeCastStyle and entry.nativeCastStyle.active) then return end
-    pending[entry] = GUF.Runtime.Binding("cast", entry); driver:Show()
+    pending[entry] = GUF.Runtime.Binding("cast", entry)
+    if not queued then queued = true; C_Timer.After(0, flushNativeCasts) end
 end
 
 local function points(region, saved)
@@ -271,7 +277,8 @@ function GUF.ReleaseNativeCastBar(entry)
     if state.displayIcon then state.displayIcon:Hide() end
     state.layer:SetAlpha(0)
     state.active = nil
-    entries[entry] = nil
+    state.runtimeBinding, state.duration, state.endTime = nil, nil, nil
+    GUF.SetCastClock(entry, state)
     if state.geometryOwned or state.iconOwned or state.surfaceOwned or state.alphaReleasePending then
         local reason = state.alphaReleasePending and "native-cast-alpha" or "native-cast-geometry"
         GUF.Runtime.DeferCleanup(reason)
@@ -398,53 +405,85 @@ local function capture(entry, bar)
             if state.active then GUF.QueueNativeCastRefresh(entry) end
         end)
     end
-    local function wake()
-        if state.active then driver:Show() end
+    -- Visibility and geometry are already observed by watchNativeCastBar.
+    -- A native text change can arrive after the unit event.
+    if state.text then
+        local function mirror()
+            if state.active then state.name:SetText(state.text:GetText()) end
+        end
+        GUF.NativeProperties.Hook("NativeCastBar:name", state.text, "SetText", mirror)
+        GUF.NativeProperties.Hook("NativeCastBar:name", state.text, "SetFormattedText", mirror)
     end
-    GUF.NativeProperties.HookScript("NativeCastBar:wake:1", bar, "OnShow", wake)
-    GUF.NativeProperties.HookScript("NativeCastBar:wake:2", bar, "OnHide", wake)
-    GUF.NativeProperties.HookScript("NativeCastBar:wake:3", entry.frame, "OnShow", wake)
     state.created = true
     GUF.Runtime.Constructed()
     return state
 end
 
-local function timer(entry, label)
-    local unit = entry.frame.unit or entry.unit
-    local info, durationAPI = { pcall(UnitCastingInfo, unit) }, UnitCastingDuration
-    if not info[1] or (not GUF.Secret(info[2]) and info[2] == nil) then
-        info, durationAPI = { pcall(UnitChannelInfo, unit) }, UnitChannelDuration
-        if info[1] and not GUF.Secret(info[10]) and info[10] then durationAPI = UnitEmpoweredChannelDuration or durationAPI end
+local function updateTime(state)
+    if state.duration then
+        local remaining = state.duration:GetRemainingDuration()
+        if number(remaining) and remaining <= 0 then
+            state.duration = nil
+            state.time:SetText("")
+            return
+        end
+        state.time:SetFormattedText("%.1f", remaining)
+    elseif state.endTime then
+        local remaining = math.max(0, state.endTime - GetTime())
+        if remaining > 0 then state.time:SetFormattedText("%.1f", remaining)
+        else state.endTime = nil; state.time:SetText("") end
     end
-    if not info[1] or (not GUF.Secret(info[2]) and info[2] == nil) then label:SetText(""); return false end
-    if durationAPI then
-        local ok, duration = pcall(durationAPI, unit)
-        if ok and duration then label:SetFormattedText("%.1f", duration:GetRemainingDuration()); return true end
-    end
-    -- Older clients may expose only public timestamps. Opaque timestamps never
-    -- enter subtraction; modern duration objects above render opaque values.
-    if number(info[5]) and number(info[6]) then
-        label:SetFormattedText("%.1f", math.max(0, info[6] / 1000 - GetTime())); return true
-    end
-    label:SetText("")
-    return false
 end
 
 local function update(entry, state)
-    local cfg = GUF.Runtime.Settings("cast", entry).frames[entry.unit].bars.cast
+    state.duration, state.endTime = nil, nil
+    local settings = GUF.Runtime.Settings("cast", entry)
+    local cfg = settings.frames[entry.unit].bars.cast
     local shown = state.bar:IsShown()
-    if GUF.Secret(shown) then return end
-    if shown and cfg.enabled then
-        if state.text then state.name:SetText(state.text:GetText())
-        else
-            local ok, name = pcall(UnitCastingInfo, entry.frame.unit or entry.unit)
-            if not ok or (not GUF.Secret(name) and name == nil) then ok, name = pcall(UnitChannelInfo, entry.frame.unit or entry.unit) end
-            if ok then state.name:SetText(name) else state.name:SetText("") end
-        end
-        if cfg.time.enabled then timer(entry, state.time) end
+    -- A suppressed Blizzard Player cast can still report IsShown().
+    if GUF.Secret(shown) or not shown or not cfg.enabled or (entry.unit == "player" and settings.hideBlizzard.cast) then
+        GUF.SetCastClock(entry, state)
+        return
     end
+    if state.text then state.name:SetText(state.text:GetText()) end
+    if state.displayIcon and state.icon then state.displayIcon:SetTexture(state.icon:GetTexture()) end
+    if not cfg.time.enabled and state.text then return end
+    local unit = entry.frame.unit or entry.unit
+    local durationAPI = UnitCastingDuration
+    local ok, name, _, _, _, endTime = pcall(UnitCastingInfo, unit)
+    local empowered
+    if not ok or (not GUF.Secret(name) and name == nil) then
+        local valid, channel, _, _, _, channelEnd, _, _, _, isEmpowered = pcall(UnitChannelInfo, unit)
+        ok, name, endTime = valid, channel, channelEnd
+        empowered = not GUF.Secret(isEmpowered) and isEmpowered == true
+        durationAPI = empowered and UnitEmpoweredChannelDuration or UnitChannelDuration
+    end
+    if not ok or (not GUF.Secret(name) and name == nil) then
+        state.time:SetText("")
+        if not state.text then state.name:SetText("") end
+        return
+    end
+    if not state.text then state.name:SetText(name) end
+    if not cfg.time.enabled then return end
+    if durationAPI then
+        local valid, duration
+        if empowered and UnitEmpoweredChannelDuration then valid, duration = pcall(durationAPI, unit, true)
+        else valid, duration = pcall(durationAPI, unit) end
+        if valid then state.duration = duration end
+    end
+    if not state.duration and number(endTime) then state.endTime = endTime / 1000 end
+    if state.duration or state.endTime then
+        updateTime(state)
+        if state.duration or state.endTime then GUF.SetCastClock(entry, state, state.bar, updateTime, state) end
+    else state.time:SetText("") end
 end
 
+function GUF.RefreshNativeCastValues(entry)
+    local state = entry.nativeCastStyle
+    if state and state.active and GUF.Runtime.IsBinding(state.runtimeBinding, "cast", entry) then
+        GUF.Runtime.Refresh(entry, "cast", update, entry, state)
+    end
+end
 function GUF.ApplyNativeCastBar(entry)
     -- A queued native callback may see requested Blizzard settings before the
     -- guarded layout handoff has released the applied owned cast view.
@@ -462,9 +501,9 @@ function GUF.ApplyNativeCastBar(entry)
     local state = capture(entry, bar)
     if not state then return "deferred", "native-cast-release" end
     state.runtimeBinding = GUF.Runtime.Binding("cast", entry)
-    state.active = true; entries[entry] = state
+    state.active = true
     geometry(entry, state, cfg)
-    local hidden = (entry.unit == "player" or entry.unit == "pet") and GUF.Runtime.Settings("cast", entry).hideBlizzard.cast
+    local hidden = entry.unit == "player" and GUF.Runtime.Settings("cast", entry).hideBlizzard.cast
     leaseAlpha(bar, hidden and 0 or nil)
     if state.icon then leaseAlpha(state.icon, (state.displayIcon or cfg.icon == "HIDE") and 0 or nil) end
     if state.displayIcon then state.displayIcon:SetTexture(state.icon:GetTexture()) end
@@ -484,33 +523,5 @@ function GUF.ApplyNativeCastBar(entry)
     end
     update(entry, state)
     GUF.QueueCastAuraPositions(entry)
-    driver:Show()
 end
 
-local elapsed = 0
-driver:SetScript("OnUpdate", function(_, delta)
-    for entry, token in pairs(pending) do
-        pending[entry] = nil
-        if GUF.Runtime.IsBinding(token, "cast", entry) then GUF.ApplyNativeCastBar(entry) end
-    end
-    local visible = false
-    elapsed = elapsed + delta
-    if elapsed >= .05 then
-        elapsed = 0
-        for entry, state in pairs(entries) do
-            if entry.nativeCastStyle == state and state.active and GUF.Runtime.IsBinding(state.runtimeBinding, "cast", entry) then
-                local shown = state.bar:IsVisible()
-                if GUF.Secret(shown) or shown then
-                    visible = true
-                    GUF.Runtime.Refresh(entry, "cast", update, entry, state)
-                end
-            end
-        end
-    else
-        for _, state in pairs(entries) do
-            local shown = state.bar:IsVisible()
-            if state.active and (GUF.Secret(shown) or shown) then visible = true; break end
-        end
-    end
-    if not visible and not next(pending) then driver:Hide() end
-end)

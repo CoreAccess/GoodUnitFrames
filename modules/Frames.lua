@@ -17,7 +17,7 @@ function GUF.AnchorFrame(unit)
     return frame
 end
 
-GUF.IsUnmanagedUnitFrame = Client.IsUnmanagedUnitFrame
+GUF.IsOtherUnitFrame = Client.IsOtherUnitFrame
 GUF.PlayerRoleRegions = Client.ResolvePlayerRoleRegions
 
 -- Shared default for the native Player role and its owned specimen copy.
@@ -46,8 +46,9 @@ function GUF.ClassColor(unit)
 end
 
 function GUF.ReactionColor(unit)
-    if UnitIsFriend(unit, "player") then return unpack(GUF.colors.friendly) end
-    if UnitIsEnemy(unit, "player") then return unpack(GUF.colors.hostile) end
+    local friendly, enemy = UnitIsFriend(unit, "player"), UnitIsEnemy(unit, "player")
+    if not GUF.Secret(friendly) and friendly then return unpack(GUF.colors.friendly) end
+    if not GUF.Secret(enemy) and enemy then return unpack(GUF.colors.hostile) end
     return unpack(GUF.colors.neutral)
 end
 
@@ -173,7 +174,8 @@ function GUF.HealthColor(unit, cfg)
             return GUF.HealthPercentColor(health / maximum)
         end
     end
-    if UnitIsPlayer(unit) then return GUF.ClassColor(unit) end
+    local player = UnitIsPlayer(unit)
+    if not GUF.Secret(player) and player then return GUF.ClassColor(unit) end
     if unit == "pet" then return GUF.ClassColor("player") end
     -- Class mode keeps class colors for players and reaction colors for NPCs.
     if cfg.healthColor == "class" then return GUF.NPCHealthColor(unit) end
@@ -267,31 +269,23 @@ local function tintBlizzardTexture(entry, kind)
 end
 
 function GUF.QueueTargetColorRefresh(entry)
-    if entry.unit ~= "target" or entry.targetColorQueued or GUF.Runtime.Settings("colors", entry).general.frameStyle ~= "blizzard" then return end
-    local binding = GUF.Runtime.Binding("colors", entry)
-    if not binding then GUF.QueueRecovery("target-color-binding", entry); return end
-    entry.targetColorQueued = binding
-    C_Timer.After(0, function()
-        if entry.targetColorQueued ~= binding then return end
-        entry.targetColorQueued = nil
-        if not GUF.Runtime.IsBinding(binding, "colors", entry) then return end
-        if GUF.Runtime.Settings("colors", entry).general.frameStyle ~= "blizzard" or GUF.editing then return end
-        if GUF.Presentation.Role(entry, "ownedBars") then return end
-        -- Native retarget/classification work can finish after our unit event.
-        -- Refresh tint only from the current unit, never native values/geometry.
-        GUF.UpdateColors(entry)
-    end)
+    if entry.unit ~= "target" or GUF.editing or GUF.Presentation.Role(entry, "ownedBars") then return end
+    -- Native classification can replace tints late in the target-change burst.
+    GUF.QueueUnitRefresh(entry, "colors")
 end
 
-function GUF.UpdateColors(entry)
+function GUF.UpdateColors(entry, barsCurrent)
     local cfg = GUF.Runtime.Settings("colors", entry).frames[entry.unit]
-    if not UnitExists(entry.unit) then return end
     local unit = entry.frame.unit or entry.unit
+    local exists = UnitExists(unit)
+    if not GUF.Secret(exists) and not exists then return end
     local rendered = GUF.Presentation.Role(entry, "ownedBars")
     if cfg.bars.powerMode ~= "blizzard" then entry.inactivePowerTint = nil end
     if rendered then
-        GUF.SyncRenderedBar(entry, "health")
-        GUF.SyncRenderedBar(entry, "power")
+        if not barsCurrent then
+            GUF.SyncRenderedBar(entry, "health")
+            GUF.SyncRenderedBar(entry, "power")
+        end
     else
         if cfg.healthColor == "blizzard" then tintBlizzardTexture(entry, "health") end
         if cfg.bars.powerMode == "blizzard" then tintBlizzardTexture(entry, "power") end
@@ -318,8 +312,10 @@ function GUF.UpdateColors(entry)
     end
     if entry.name and not entry.nameColoring then
         local r, g, b
+        local player = UnitIsPlayer(unit)
         if cfg.nameColor == "custom" then r, g, b = unpack(cfg.customName)
-        elseif cfg.nameColor == "class" and UnitIsPlayer(unit) then r, g, b = GUF.ClassColor(unit)
+        elseif cfg.nameColor == "class" and entry.unit == "pet" then r, g, b = GUF.ClassColor("player")
+        elseif cfg.nameColor == "class" and not GUF.Secret(player) and player then r, g, b = GUF.ClassColor(unit)
         else r, g, b = GUF.ReactionNameColor(unit) end
         entry.nameColoring = true
         entry.name:SetTextColor(r, g, b)
@@ -334,49 +330,53 @@ local function makeEntry(unit)
     GUF.frames[unit] = entry
     if entry.initialized then return entry end
     local frame = entry.frame
+    GUF.NativeProperties.RegisterAnimatedRegions(entry)
     entry.original = entry.original or { points = GUF.ReadPoints(frame), width = frame:GetWidth(), height = frame:GetHeight() }
     if entry.name then
         entry.original.nameColor = { entry.name:GetTextColor() }
         if unit ~= "pet" then
             entry.original.nameText = entry.name:GetText()
+            local function writingName() return entry.nameWriting end
             local function nativeNameChanged()
-                if entry.nameWriting then return end
                 entry.original.nameText = entry.name:GetText()
-                GUF.UpdateUnitName(entry)
+                GUF.QueueUnitRefresh(entry, "name")
             end
-            GUF.NativeProperties.Hook("Frames:1", entry.name, "SetText", nativeNameChanged)
-            GUF.NativeProperties.Hook("Frames:2", entry.name, "SetFormattedText", nativeNameChanged)
+            GUF.NativeProperties.Hook("Frames:1", entry.name, "SetText", nativeNameChanged, writingName)
+            GUF.NativeProperties.Hook("Frames:2", entry.name, "SetFormattedText", nativeNameChanged, writingName)
         end
         GUF.NativeProperties.Hook("Frames:3", entry.name, "SetTextColor", function()
-            if not entry.nameColoring then
-                entry.original.nameColor = { entry.name:GetTextColor() }
-                GUF.UpdateColors(entry)
-            end
-        end)
+            local saved = entry.original.nameColor
+            saved[1], saved[2], saved[3], saved[4] = entry.name:GetTextColor()
+            GUF.QueueUnitRefresh(entry, "colors")
+        end, function() return entry.nameColoring end)
     end
     for _, kind in ipairs({ "health", "power" }) do
         local bar = entry[kind]
         if bar then
-            entry.original[kind .. "Color"] = { bar:GetStatusBarColor() }
+            local saved = { bar:GetStatusBarColor() }
+            entry.original[kind .. "Color"] = saved
+            local function writingColor() return entry.coloring or entry.powerColoring end
+            local function queueTint()
+                -- Native tints never supply values or colors for owned fills.
+                if not GUF.Presentation.Role(entry, "ownedBars") then GUF.QueueUnitRefresh(entry, "colors") end
+            end
             if kind == "health" then
                 local texture = bar:GetStatusBarTexture()
                 entry.original.healthDesaturated = texture and texture.IsDesaturated and texture:IsDesaturated() or false
                 if bar.SetStatusBarDesaturated then
                     GUF.NativeProperties.Hook("Frames:4", bar, "SetStatusBarDesaturated", function(_, desaturated)
-                        if entry.coloring then return end
                         entry.original.healthDesaturated = desaturated
-                        GUF.UpdateColors(entry)
-                    end)
+                        queueTint()
+                    end, writingColor)
                 end
             else
                 local texture = bar:GetStatusBarTexture()
                 entry.original.powerDesaturated = texture and texture.IsDesaturated and texture:IsDesaturated() or false
                 if bar.SetStatusBarDesaturated then
                     GUF.NativeProperties.Hook("Frames:5", bar, "SetStatusBarDesaturated", function(_, desaturated)
-                        if entry.powerColoring then return end
                         entry.original.powerDesaturated = desaturated
-                        GUF.UpdateColors(entry)
-                    end)
+                        queueTint()
+                    end, writingColor)
                 end
             end
             entry[kind .. "Text"] = entry[kind .. "Text"] or GUF.Runtime.TrackRegion(bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall"))
@@ -384,14 +384,11 @@ local function makeEntry(unit)
             entry[kind .. "Text"]:SetPoint("CENTER", bar, "CENTER")
             entry[kind .. "Text"]:SetDrawLayer("OVERLAY", 7)
             GUF.NativeProperties.Hook("Frames:6", bar, "SetStatusBarColor", function()
-                if not entry.coloring and not entry.powerColoring then
-                    entry.original[kind .. "Color"] = { bar:GetStatusBarColor() }
-                    GUF.UpdateColors(entry)
-                end
-            end)
-            if bar.HookScript then
-                GUF.NativeProperties.HookScript("Frames:script:1", bar, "OnValueChanged", function() GUF.UpdateBarText(entry, kind) end)
-            end
+                saved[1], saved[2], saved[3], saved[4] = bar:GetStatusBarColor()
+                queueTint()
+            end, writingColor)
+            -- Native bars may interpolate between events. Text and owned
+            -- values follow unit APIs, never an intermediate native fill.
         end
     end
     GUF.NativeProperties.Hook("Frames:7", frame, "SetPoint", function()
@@ -405,16 +402,19 @@ local function makeEntry(unit)
             if points then entry.original.points, entry.positionCapturePending = points, nil
             else entry.positionCapturePending = true end
         end
+        -- With native positioning there is nothing to repair. Keep the
+        -- baseline above for later customization, even during combat.
+        if not entry.positionOwned and entry.appliedFramePosition
+            and not entry.appliedFramePosition.position.enabled then return end
         GUF.ApplyPosition(entry)
     end)
     GUF.NativeProperties.HookScript("Frames:script:2", frame, "OnShow", function()
-        GUF.UpdateColors(entry)
-        GUF.UpdateUnitName(entry)
-        GUF.UpdateBarText(entry, "health")
-        GUF.UpdateBarText(entry, "power")
-        GUF.ApplyPosition(entry)
-        if entry.sizeOwned or GUF.Presentation.Role(entry, "ownedBars")
-            or GUF.Layouts.NeedsLiveApply(entry) then GUF.QueueRecovery("unit-show", entry) end
+        GUF.QueueUnitRefresh(entry, "all")
+        if not GUF.Restricted() and not GUF.editing and entry.positionOwned then GUF.ApplyPosition(entry) end
+        if GUF.Layouts.NeedsLiveApply(entry) or not GUF.Runtime.Binding("text", entry) then
+            GUF.QueueRecovery("unit-show", entry)
+            GUF.Updates.Wake(true)
+        end
     end)
     GUF.CaptureSize(entry)
     GUF.CaptureBlizzardArtwork(entry)
@@ -442,12 +442,12 @@ local function applyEntry(entry, layout, request)
         lifecycle.scaleStatus, lifecycle.scaleReason = GUF.ApplyFrameScale(entry, false, request)
         return lifecycle.scaleStatus, lifecycle.scaleReason
     end) then return false end
-    if not transitions.IsCurrent(request, layout.id) then return false end
+    if not transitions.IsCurrent(request, layout.id, entry) then return false end
     if not stage("position", function()
         lifecycle.positionStatus, lifecycle.positionReason = GUF.ApplyPosition(entry, request)
         return lifecycle.positionStatus, lifecycle.positionReason
     end) then return false end
-    if not transitions.IsCurrent(request, layout.id) then return false end
+    if not transitions.IsCurrent(request, layout.id, entry) then return false end
     if lifecycle.scaleStatus ~= "applied" or lifecycle.positionStatus ~= "applied" or lifecycle.fadingStatus ~= "applied" then
         transitions.EntryIncomplete(entry, request, "root", lifecycle.scaleReason or lifecycle.positionReason or lifecycle.fadingReason)
         return false
@@ -475,9 +475,11 @@ local function applyEntry(entry, layout, request)
     entry.runtimeLayouts = entry.runtimeLayouts or {}
     entry.runtimeLayouts[layout.id] = runtime.Binding("layout", entry)
     entry.runtimeLayoutAttempts[layout.id] = nil
-    for _, item in ipairs({ { "artwork", GUF.ApplyArtwork }, { "combatText", GUF.ApplyCombatText },
-        { "bars", GUF.ApplyBars }, { "predictions", GUF.ApplyPredictionBars },
-        { "cast", GUF.ApplyCastBar }, { "text", GUF.ApplyText } }) do
+    -- Finish the visible bars and their labels before optional cast artwork
+    -- or feedback can defer for late native regions on a combat reload.
+    for _, item in ipairs({ { "bars", GUF.ApplyBars }, { "text", GUF.ApplyText },
+        { "predictions", GUF.ApplyPredictionBars }, { "artwork", GUF.ApplyArtwork },
+        { "combatText", GUF.ApplyCombatText }, { "cast", GUF.ApplyCastBar } }) do
         if not stage(item[1], item[2], entry) then return false end
     end
     if not stage("finalize", GUF.Layouts.FinalizeLive, entry) then return false end
@@ -514,9 +516,12 @@ function GUF.ApplyFrames(request, selectedUnits)
     for _, unit in ipairs(GUF.order) do
         if not selectedUnits or selectedUnits[unit] then
             local entry = GUF.frames[unit] or GUF.Resolve(unit)
-            if entry then
+            -- The root can be published before its children. Never pin an
+            -- incomplete descriptor or install permanent hooks on it.
+            if entry and entry.health and entry.power and (unit ~= "target" or entry.name) then
                 GUF.frames[unit] = entry
-                if not applyEntry(entry, layout, request) then complete = false end
+                local selected = GUF.Layouts.Get(GUF.UnitLayout(unit))
+                if not applyEntry(entry, selected, request) then complete = false end
             else complete = false; GUF.QueueRecovery("frame-not-ready") end
             if not transitions.IsCurrent(request, layout.id) then return false end
         end

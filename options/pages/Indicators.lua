@@ -18,8 +18,8 @@ end
 local function placement(builder, kind)
     builder.Group()
     enabled(builder, kind)
-    local flat = GUF.db.general.frameStyle == "flat"
-    local artistic = GUF.db.general.frameStyle == "artistic" or flat
+    local flat = GUF.UnitLayout(GUF.options.unit) == "flat"
+    local artistic = GUF.UnitLayout(GUF.options.unit) == "artistic" or flat
     local integratedCombo = artistic and kind == "resource" and GUF.UsesSegmentedResources(GUF.options.unit)
     local positioned = GUF.IsPortraitIndicator(kind) or flat and kind == "combat"
     if artistic and positioned then
@@ -87,7 +87,7 @@ UI.RegisterPage("indicators", "Indicators", function(builder, unit, window)
         return
     end
     placement(builder, kind)
-    if kind == "role" and GUF.db.general.frameStyle == "blizzard" then
+    if kind == "role" and GUF.UnitLayout(GUF.options.unit) == "blizzard" then
         builder.Row("Uses Blizzard's role visibility rules. X/Y offsets start at the bottom center of the portrait.", 48, true)
     end
 end)

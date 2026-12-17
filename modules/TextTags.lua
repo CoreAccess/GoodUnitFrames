@@ -64,6 +64,8 @@ local function tokenFormat(token, data, abbreviate)
         return "%.0f%%", { percent }
     end
     if token == "deficit" then
+        local missing = data.valueMissing
+        if GUF.Secret(missing) or missing ~= nil then return "-%s", { number(missing, short) } end
         if not GUF.Secret(value) and not GUF.Secret(maximum) and type(value) == "number" and type(maximum) == "number" then
             return "-%s", { number(maximum - value, short) }
         end
@@ -146,44 +148,75 @@ local classificationLabels = {
     elite = "Elite", rare = "Rare", rareelite = "Rare Elite",
 }
 
--- Compose public format strings, forwarding unit values to the client renderer.
--- In particular, never concatenate, compare or round an opaque value in Lua.
-function GUF.SetBarContent(text, parts, data, settings)
-    local formats, args, emitted = {}, {}, {}
-    local function literal(value)
-        if value and value ~= "" then formats[#formats + 1] = value:gsub("|", "||"):gsub("%%", "%%%%") end
+-- Only the public pattern determines whether a field is present. Opaque
+-- values pass straight through to the client formatter.
+local function barValue(part, data, settings)
+    local info = GUF.barTextValueInfo[part.value]
+    local value = info and data[part.value]
+    if part.value == "classification" and not GUF.Secret(value) and type(value) == "string" then
+        value = classificationLabels[value:lower()] or ""
     end
-    for _, part in ipairs(parts) do
-        if part.type == "literal" then literal(part.text)
-        else
-            local info = GUF.barTextValueInfo[part.value]
-            local value = info and data[part.value]
-            if part.value == "classification" and not GUF.Secret(value) and type(value) == "string" then
-                value = classificationLabels[value:lower()] or ""
+    local opaque = GUF.Secret(value)
+    if not opaque and (value == nil or value == "" or value == false
+        or part.condition == "nonzero" and type(value) == "number" and value == 0) then
+        if part.fallback == "name" then return "%s", present(data.name, ""), true end
+        return
+    end
+    local precision = settings and settings.decimals or part.precision
+    precision = precision == 1 and 1 or precision == 2 and 2 or 0
+    if info[4] == "percent" then return "%." .. precision .. "f%%", value end
+    if info[4] == "number" then
+        if settings and settings.numberFormat and part.value ~= "level" then
+            return formatBarNumber(value, settings.numberFormat, precision)
+        end
+        if part.format == "short" and part.value ~= "level" then return "%s", GUF.ShortNumber(value) end
+        if opaque or type(value) == "number" then return "%.0f", value end
+    end
+    return "%s", value
+end
+
+local function simpleValue(part)
+    return part and part.type == "value" and (part.prefix or "") == "" and (part.suffix or "") == ""
+end
+
+local function literal(formats, value)
+    if value and value ~= "" then formats[#formats + 1] = value:gsub("|", "||"):gsub("%%", "%%%%") end
+end
+
+function GUF.SetBarContent(text, parts, data, settings)
+    -- Percent, status and current / maximum are the common factory fields.
+    -- Avoid creating three temporary tables for each on every value event.
+    local first, second = parts[1], parts[2]
+    if simpleValue(first) then
+        if #parts == 1 then
+            local pattern, value = barValue(first, data, settings)
+            if not pattern then text:SetText(""); return false end
+            text:SetFormattedText(pattern, value)
+            return true
+        elseif #parts == 2 and simpleValue(second) and second.joinAfter == first.value
+            and second.join == " / " and not second.joinSuffix then
+            local a, left, fallbackA = barValue(first, data, settings)
+            local b, right, fallbackB = barValue(second, data, settings)
+            if a and b and not fallbackA and not fallbackB then
+                text:SetFormattedText(a .. " / " .. b, left, right)
+                return true
             end
-            local opaque = GUF.Secret(value)
-            local missing = not opaque and (value == nil or value == "" or value == false
-                or part.condition == "nonzero" and type(value) == "number" and value == 0)
-            if missing and part.fallback == "name" then
-                formats[#formats + 1] = "%s"; args[#args + 1] = present(data.name, "")
-            elseif not missing then
-                local linked = part.joinAfter and emitted[part.joinAfter]
-                if part.join and #formats > 0 then literal(linked and part.join or " ") end
-                literal(part.prefix)
-                local pattern = "%s"
-                local precision = settings and settings.decimals or part.precision
-                precision = precision == 1 and 1 or precision == 2 and 2 or 0
-                if info[4] == "percent" then
-                    pattern = "%." .. precision .. "f%%"
-                elseif info[4] == "number" then
-                    if settings and settings.numberFormat and part.value ~= "level" then
-                        pattern, value = formatBarNumber(value, settings.numberFormat, precision)
-                    elseif part.format == "short" and part.value ~= "level" then value = GUF.ShortNumber(value)
-                    elseif opaque or type(value) == "number" then pattern = "%.0f" end
-                end
+        end
+    end
+    local formats, args, emitted = {}, {}, {}
+    for _, part in ipairs(parts) do
+        if part.type == "literal" then literal(formats, part.text)
+        else
+            local pattern, value, fallback = barValue(part, data, settings)
+            if fallback then
                 formats[#formats + 1] = pattern; args[#args + 1] = value
-                literal(part.suffix)
-                if linked then literal(part.joinSuffix) end
+            elseif pattern then
+                local linked = part.joinAfter and emitted[part.joinAfter]
+                if part.join and #formats > 0 then literal(formats, linked and part.join or " ") end
+                literal(formats, part.prefix)
+                formats[#formats + 1] = pattern; args[#args + 1] = value
+                literal(formats, part.suffix)
+                if linked then literal(formats, part.joinSuffix) end
                 emitted[part.value] = true
             end
         end
@@ -191,29 +224,73 @@ function GUF.SetBarContent(text, parts, data, settings)
     text:SetFormattedText(table.concat(formats), unpack(args))
     return #formats > 0
 end
-
 local function difference(maximum, current)
     if not GUF.Secret(maximum) and not GUF.Secret(current)
         and type(maximum) == "number" and type(current) == "number" then return maximum - current end
 end
 
-function GUF.ExtendBarTextData(data, unit, options)
-    data.healthMissing, data.powerMissing = difference(data.healthMax, data.health), difference(data.powerMax, data.power)
+local function unitMissing(kind, unit, powerType, current, maximum)
+    local api
+    if kind == "health" then api = UnitHealthMissing else api = UnitPowerMissing end
+    if api then
+        local ok, result
+        if kind == "health" then ok, result = pcall(api, unit, true)
+        else ok, result = pcall(api, unit, powerType, false) end
+        if ok then return result end
+    end
+    return difference(maximum, current)
+end
+
+-- Live settings snapshots are immutable for the lifetime of their binding.
+-- Track dependencies once, including fields that display the other bar.
+function GUF.BarTextDependencies(entry, kind, options)
+    options = options or GUF.Runtime.Settings("text", entry).frames[entry.unit].text[kind]
+    local key = kind .. "TextDependencies"
+    local cached = entry[key]
+    if cached and cached.options == options then return cached end
     local wanted = {}
-    for _, field in pairs(options.fields) do
+    for _, field in pairs(options.fields or {}) do
         if GUF.BarFieldActive(field) then
-            for _, part in ipairs(field.parts or {}) do if part.value then wanted[part.value] = true end end
+            if field.parts then
+                for _, part in ipairs(field.parts) do
+                    if part.value then wanted[part.value] = true end
+                    if part.fallback == "name" then wanted.name = true end
+                end
+            elseif field.expression then
+                for token in field.expression:gmatch("%[([^%]]+)%]") do
+                    wanted[token] = true
+                    if token:find("hp", 1, true) then wanted.health = true end
+                    if token:find("pp", 1, true) then wanted.power = true end
+                end
+            end
         end
     end
+    wanted.needsHealth = wanted.health or wanted.healthMax or wanted.healthMissing or wanted.healthPercent or wanted.status
+    wanted.needsPower = wanted.power or wanted.powerMax or wanted.powerMissing or wanted.powerPercent
+    wanted.needsMana = wanted.mana or wanted.manaMax or wanted.manaPercent
+    wanted.prediction = wanted.absorb or wanted.incoming or wanted.healAbsorb
+    wanted.needsThreat = wanted.threat or wanted.threatRaw
+    wanted.options = options
+    entry[key] = wanted
+    return wanted
+end
+
+function GUF.ExtendBarTextData(data, unit, wanted, kind)
+    if wanted.healthMissing then data.healthMissing = unitMissing("health", unit, nil, data.health, data.healthMax) end
+    if wanted.powerMissing then data.powerMissing = unitMissing("power", unit, data.powerType, data.power, data.powerMax) end
+    if wanted.deficit then data.valueMissing = unitMissing(kind, unit, data.powerType, data.value, data.maximum) end
     if wanted.absorb and UnitGetTotalAbsorbs then data.absorb = UnitGetTotalAbsorbs(unit) end
     if wanted.incoming and UnitGetIncomingHeals then data.incoming = UnitGetIncomingHeals(unit) end
     if wanted.healAbsorb and UnitGetTotalHealAbsorbs then data.healAbsorb = UnitGetTotalHealAbsorbs(unit) end
     if wanted.mana or wanted.manaMax or wanted.manaPercent then
         local mana = Enum and Enum.PowerType and Enum.PowerType.Mana or 0
-        data.mana, data.manaMax = UnitPower(unit, mana), UnitPowerMax(unit, mana)
-        if UnitPowerPercent and CurveConstants and CurveConstants.ScaleTo100 then
-            data.manaPercent = UnitPowerPercent(unit, mana, false, CurveConstants.ScaleTo100)
-        elseif not GUF.Secret(data.mana) and not GUF.Secret(data.manaMax)
+        local scale = UnitPowerPercent and CurveConstants and CurveConstants.ScaleTo100
+        local calculate = wanted.manaPercent and not scale
+        if wanted.mana or calculate then data.mana = UnitPower(unit, mana) end
+        if wanted.manaMax or calculate then data.manaMax = UnitPowerMax(unit, mana) end
+        if wanted.manaPercent and scale then
+            data.manaPercent = UnitPowerPercent(unit, mana, false, scale)
+        elseif calculate and not GUF.Secret(data.mana) and not GUF.Secret(data.manaMax)
             and type(data.mana) == "number" and type(data.manaMax) == "number" and data.manaMax > 0 then
             data.manaPercent = data.mana / data.manaMax * 100
         end
@@ -237,6 +314,7 @@ end
 
 function GUF.ExtendSampleTextData(data)
     data.healthMissing, data.powerMissing = difference(data.healthMax, data.health), difference(data.powerMax, data.power)
+    data.valueMissing = difference(data.maximum, data.value)
     data.absorb, data.incoming, data.healAbsorb = 800, 600, 200
     data.mana, data.manaMax, data.manaPercent = 550, 1000, 55
     data.class, data.race, data.classification = "Hunter", "Night elf", "Elite"
@@ -267,13 +345,16 @@ function GUF.StyleBarField(entry, text, kind, field)
     return size
 end
 
-function GUF.PrepareBarFields(entry, kind)
+function GUF.PrepareBarFields(entry, kind, allowStructure)
+    if allowStructure == nil then allowStructure = true end
     local slots = entry[kind .. "Slots"] or {}
     entry[kind .. "Slots"] = slots
     local host = GUF.BarTextHost(entry, kind)
     for _, side in ipairs({ "left", "center", "right" }) do
         if not slots[side] then
-            if not entry.configurationPreview and (GUF.editing or GUF.Restricted()) then GUF.DeferRuntime("text-fields"); return end
+            if not entry.configurationPreview and (not allowStructure or GUF.editing or GUF.Restricted()) then
+                GUF.DeferRuntime("text-fields"); return
+            end
             local text = GUF.Runtime.TrackRegion(host:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall"))
             slots[side] = text
             text.goodUnitFramesOwned = true
@@ -283,7 +364,9 @@ function GUF.PrepareBarFields(entry, kind)
         -- Fields can predate predictions or the current layout. Adopt the
         -- visible text host on every apply, not only at first creation.
         if slots[side]:GetParent() ~= host then
-            if not entry.configurationPreview and (GUF.editing or GUF.Restricted()) then GUF.DeferRuntime("text-fields"); return end
+            if not entry.configurationPreview and (not allowStructure or GUF.editing or GUF.Restricted()) then
+                GUF.DeferRuntime("text-fields"); return
+            end
             slots[side]:SetParent(host)
         end
     end
@@ -300,10 +383,86 @@ local function publicFieldWidth(text)
     end
 end
 
-function GUF.RenderBarFields(entry, kind, data, anchor)
+local sides = { "left", "center", "right" }
+local function score(field)
+    local result = 0
+    for _, part in ipairs(field.parts or {}) do
+        local info = part.value and GUF.barTextValueInfo[part.value]
+        result = result + (info and (info[4] == "percent" and 1 or info[4] == "text" and 8 or 4)
+            or #(part.text or "") / 6 + .5)
+    end
+    return result
+end
+
+-- Reserve the full percentage at layout time, including when the target
+-- is absent. Only measure a public sample, never the live health or power.
+local percentSamples = { [0] = "100%", "100.0%", "100.00%" }
+local function percentWidth(text, field, fontSize)
+    local parts = field.parts
+    local part = parts and #parts == 1 and parts[1]
+    if not simpleValue(part) then return 0 end
+    local info = GUF.barTextValueInfo[part.value]
+    if not info or info[4] ~= "percent" then return 0 end
+    local sample = percentSamples[field.decimals or part.precision] or percentSamples[0]
+    if text.GetUnboundedStringWidthForText then
+        local width = text:GetUnboundedStringWidthForText(sample)
+        if not GUF.Secret(width) and type(width) == "number" and width > 0 then
+            return math.ceil(width) + 2
+        end
+    end
+    return math.ceil(#sample * fontSize * .7) + 2
+end
+
+-- A center status such as AFK is usually empty. Keep all anchors in place
+-- and change only owned widths when the displayed field combination changes.
+-- Opaque values are always sent to the renderer and never measured.
+local function fitLiveFields(fit, slots, left, center, right)
+    if fit.left == left and fit.center == center and fit.right == right then return end
+    fit.left, fit.center, fit.right = left, center, right
+    local width, x = fit.width, fit.centerX
+    if center then
+        local span = math.max(1, math.min(width - 8, 2 * (x - 4), 2 * (width - 4 - x)))
+        local middle = (left or right) and math.min(span, fit.middle) or span
+        slots.center:SetWidth(middle)
+        if left then slots.left:SetWidth(math.max(1, x - middle / 2 - fit.leftX - 4)) end
+        if right then slots.right:SetWidth(math.max(1, fit.rightX - x - middle / 2 - 4)) end
+    elseif left and right then
+        local span = math.max(2, fit.rightX - fit.leftX - 4)
+        local leftWidth = span * fit.share
+        if fit.leftMin + fit.rightMin <= span then
+            leftWidth = math.max(fit.leftMin, math.min(leftWidth, span - fit.rightMin))
+        end
+        slots.left:SetWidth(math.max(1, leftWidth))
+        slots.right:SetWidth(math.max(1, span - leftWidth))
+    elseif left then slots.left:SetWidth(math.max(1, width - 4 - fit.leftX))
+    elseif right then slots.right:SetWidth(math.max(1, fit.rightX - 4)) end
+end
+
+local function updateField(text, field, data)
+    local active = false
+    if data and GUF.BarFieldActive(field) then
+        if field.parts then active = GUF.SetBarContent(text, field.parts, data, field)
+        else GUF.SetTaggedText(text, field.expression, data, field.abbreviate); active = true end
+    end
+    if active then text:Show() else text:Hide() end
+    return active
+end
+
+function GUF.RenderBarFields(entry, kind, data, anchor, layout)
     local options = GUF.TextFrameSettings(entry).text[kind]
-    local slots = GUF.PrepareBarFields(entry, kind)
-    if not slots then return end
+    layout = layout or entry.configurationPreview
+    local slots = entry[kind .. "Slots"]
+    if layout then slots = GUF.PrepareBarFields(entry, kind, true) end
+    if not slots then return false end
+    if not layout then
+        local fields = options.fields
+        local left = updateField(slots.left, fields.left, data)
+        local center = updateField(slots.center, fields.center, data)
+        local right = updateField(slots.right, fields.right, data)
+        local fit = entry[kind .. "FieldFit"]
+        if fit then fitLiveFields(fit, slots, left, center, right) end
+        return true
+    end
     local width, height = anchor:GetWidth(), anchor:GetHeight()
     local metrics = GUF.Presentation.Role(entry, "barMetrics")
     if metrics then width, height = metrics.width, metrics[kind] end
@@ -311,7 +470,18 @@ function GUF.RenderBarFields(entry, kind, data, anchor)
     local publicHeight = not GUF.Secret(height) and type(height) == "number" and height > 0
     if not publicHeight then height = 0 end
     local active, natural, count = {}, {}, 0
-    for _, side in ipairs({ "left", "center", "right" }) do
+    local fit
+    if publicWidth and not entry.configurationPreview and GUF.BarFieldActive(options.fields.center) then
+        local fields = options.fields
+        local left, right = score(fields.left), score(fields.right)
+        local share = left == right and .5 or left > right and .7 or .3
+        local parts = fields.center.parts
+        local status = parts and #parts == 1 and parts[1].value == "afk"
+        fit = { width = width, leftX = 4 + fields.left.x, rightX = width - 4 + fields.right.x,
+            centerX = width / 2 + fields.center.x, share = share, status = status, leftMin = 1, rightMin = 1 }
+    end
+    entry[kind .. "FieldFit"] = fit
+    for _, side in ipairs(sides) do
         local field, text = options.fields[side], slots[side]
         text:Hide()
         if GUF.BarFieldActive(field) then
@@ -321,15 +491,28 @@ function GUF.RenderBarFields(entry, kind, data, anchor)
             local inset = side == "left" and 4 or side == "right" and -4 or 0
             text:SetPoint(side:upper(), anchor, side:upper(), inset + field.x, field.y)
             text:SetSize(0, math.max(height, fontSize + 4))
-            if field.parts then active[side] = GUF.SetBarContent(text, field.parts, data, field)
-            else GUF.SetTaggedText(text, field.expression, data, field.abbreviate); active[side] = true end
+            -- Reserve space for every configured field even when a target,
+            -- power bar or conditional value is absent at initial apply.
+            if fit and side == "center" then
+                fit.middle = math.max(1, fit.status and fontSize * 3 or (width - 8) / 2)
+            elseif fit then
+                fit[side .. "Min"] = math.max(1, percentWidth(text, field, fontSize))
+            end
+            local emitted = updateField(text, field, data)
+            active[side] = emitted or (not fit and not entry.configurationPreview)
             if active[side] then
-                count = count + 1; text:Show()
-                if publicWidth then natural[side] = publicFieldWidth(text) end
+                count = count + 1
+                -- Live values change without a structural pass. A short
+                -- first value must not cap all subsequent targets' widths.
+                if publicWidth and entry.configurationPreview then natural[side] = publicFieldWidth(text) end
             end
         end
     end
-    for _, side in ipairs({ "left", "center", "right" }) do
+    if fit then
+        fitLiveFields(fit, slots, active.left, active.center, active.right)
+        return true
+    end
+    for _, side in ipairs(sides) do
         if active[side] then
             slots[side]:SetWidth(publicWidth and count == 1 and math.max(1, width - 8) or 0)
         end
@@ -387,20 +570,11 @@ function GUF.RenderBarFields(entry, kind, data, anchor)
             else
                 slots.left:SetWidth(share); slots.right:SetWidth(share)
             end
-            return
+            return true
         end
         -- Short/simple values keep natural width; the longer composition fits
         -- beside them. Public configuration supplies this fallback's priority
         -- when rendered widths are restricted, including mirrored layouts.
-        local function score(field)
-            local result = 0
-            for _, part in ipairs(field.parts or {}) do
-                local info = part.value and GUF.barTextValueInfo[part.value]
-                result = result + (info and (info[4] == "percent" and 1 or info[4] == "text" and 8 or 4)
-                    or #(part.text or "") / 6 + .5)
-            end
-            return result
-        end
         local leftScore, rightScore = score(options.fields.left), score(options.fields.right)
         if publicWidth and leftScore >= 8 and rightScore >= 8 then
             -- Two substantial compositions share the row; neither may claim
@@ -410,4 +584,5 @@ function GUF.RenderBarFields(entry, kind, data, anchor)
         elseif leftScore <= rightScore then constrain("right", "left")
         else constrain("left", "right") end
     end
+    return true
 end

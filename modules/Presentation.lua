@@ -12,12 +12,12 @@ end
 -- Pure Artistic geometry shared by live frames and synthetic options specimens.
 function GUF.ArtisticPresentationGeometry(unit, liveUnit, config, portraitSource)
     local cfg = config or GUF.Runtime.Settings("layout", unit).frames[unit]
-    local scale = unit == "pet" and .78 or unit == "targettarget" and .62 or 1
+    local scale = unit == "targettarget" and .62 or 1
     local width, height = GUF.ArtisticDimensions(unit, config)
     local reference = GUF.ArtisticBasePortraitWidth(unit, config)
     local portrait = GUF.ArtisticPortraitWidth(unit, config)
     local offset = GUF.ArtisticBarOffset(unit, config)
-    local center = reference / 2 + (unit == "player" and 0 or 2 * scale)
+    local center = reference / 2 + (unit ~= "target" and 0 or 2 * scale)
     local px, py = unit == "target" and width - center or center, -height / 2
     local barWidth, health = GUF.ArtisticBarSize(unit, "health", config)
     local _, power = GUF.ArtisticBarSize(unit, "power", config)
@@ -25,7 +25,7 @@ function GUF.ArtisticPresentationGeometry(unit, liveUnit, config, portraitSource
     local source = portraitSource or GUF.ArtisticPortraitArtwork(unit, liveUnit)
     local refSource = GUF.ArtisticPortraitReferenceArtwork(unit)
     local headerTop = py + (refSource.centerY - refSource.paintTop) * reference / refSource.diameter
-    local header = (unit == "player" or unit == "target") and cfg.artistic.playerGeometry.header or 15 * scale
+    local header = GUF.IsManagedUnit(unit) and cfg.artistic.playerGeometry.header or 15 * scale
     local healthY = headerTop - header
     local healthRow, powerRow = health + scale, power + 3 * scale
     local powerY = healthY - healthRow
@@ -147,7 +147,7 @@ end
 function GUF.PreviewNameColor(entry, subject)
     local cfg = GUF.PresentationFrameSettings(entry)
     if cfg.nameColor == "custom" then return unpack(cfg.customName) end
-    if cfg.nameColor == "class" and subject == "player" then
+    if cfg.nameColor == "class" and (subject == "player" or entry.unit == "pet") then
         local r, g, b = GUF.ClassColor("player")
         if not GUF.Secret(r) and not GUF.Secret(g) and not GUF.Secret(b)
             and type(r) == "number" and type(g) == "number" and type(b) == "number" then return r, g, b end

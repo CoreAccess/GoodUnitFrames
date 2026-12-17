@@ -82,6 +82,14 @@ end
 
 function GUF.SelectedPortraitDesign(unit, liveUnit, sampleIdentity)
     if not GUF.LayeredDesignSettings(unit) then return nil, "layered-design-inactive" end
+    if unit == "pet" then
+        -- Pet uses the owner's class ornament with its own live portrait and
+        -- level. Its independently saved Artistic choices own this selection.
+        local cfg = GUF.Runtime.Settings("layout", "pet").frames.pet
+        local class = GUF.PlayerDesignClass()
+        local source = class and GUF.ClassPortraitDesign(class, cfg.design.portraits[class])
+        return source, source and "selected" or "class-design-unavailable"
+    end
     local class
     if sampleIdentity then
         -- Synthetic preview identity is explicit; a creature sample must never

@@ -10,3 +10,8 @@ ignore:
   - .gitignore
   - .pkgmeta
   - .gitattributes
+  - .local
+  - concept-art
+  - AGENTS.md
+  - DESIGN.md
+  - AddonConcepts.md

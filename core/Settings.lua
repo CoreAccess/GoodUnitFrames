@@ -352,6 +352,9 @@ end
 function Settings.PrepareProfile(profile)
     GUF.NormalizeLayouts(profile)
     local version = schemaVersion(profile.version)
+    -- The shared layout's normalization must never clamp or restyle Pet's
+    -- independently selected appearance. Prepare its records in their own style.
+    local pet = type(profile.frames) == "table" and GUF.Copy(profile.frames.pet)
     local generalSchema = { general = GUF.defaults.general }
     repairTypes(profile, generalSchema)
     merge(profile, generalSchema)
@@ -368,9 +371,62 @@ function Settings.PrepareProfile(profile)
         end
     end
     Settings.PrepareLayout(profile, style, version)
+    local petStyle = profile.general.petFrameStyle
+    if not GUF.Layouts.IsAvailable(petStyle, "pet") then petStyle = "blizzard" end
+    profile.general.petFrameStyle = petStyle
+    profile.frames.pet = Settings.PreparePet(pet, petStyle, version, profile)
+    if type(profile.petLayouts) ~= "table" then profile.petLayouts = {} end
+    for savedStyle, cfg in pairs(profile.petLayouts) do
+        if type(cfg) == "table" and GUF.Layouts.IsAvailable(savedStyle, "pet") then
+            profile.petLayouts[savedStyle] = Settings.PreparePet(cfg, savedStyle, version, profile)
+        end
+    end
     profile.general.globalUnits = nil
     profile.editMode = nil
     return profile
+end
+
+-- Rebase only untouched values from the initial Pet implementation. Custom
+-- leaves survive; placement, scale and aura settings are never part of the rebase.
+local function rebasePet(current, old, desired)
+    for key, value in pairs(desired) do
+        if type(value) == "table" then
+            if type(current[key]) == "table" then rebasePet(current[key], type(old[key]) == "table" and old[key] or {}, value)
+            elseif current[key] == nil or current[key] == old[key] then current[key] = GUF.Copy(value) end
+        elseif current[key] == nil or current[key] == old[key] then current[key] = value end
+    end
+end
+
+function Settings.PreparePet(cfg, style, version, profile)
+    local defaults = GUF.GetLayoutDefaults(style)
+    local source = profile and Settings.GetLayout(profile, style)
+    local desired = GUF.Copy(defaults.frames.pet)
+    if source then
+        local retained = { scale = true, position = true, auras = true, fading = true, combatText = true }
+        for key, value in pairs(source.frames.player) do
+            if not retained[key] then desired[key] = GUF.Copy(value) end
+        end
+    end
+    local layout = { frames = { pet = GUF.Copy(type(cfg) == "table" and cfg or desired) } }
+    local pet = Settings.PrepareLayout(layout, style, version or GUF.defaults.version).frames.pet
+    if type(cfg) == "table" and cfg.petAppearanceVersion == nil then
+        local old = GUF.Copy(style == "artistic" and GUF.artisticLayoutDefaults.frames.pet or GUF.defaults.frames.pet)
+        if style == "flat" then
+            old.flat = { portrait = "LEFT", backgroundAlpha = .35 }
+            old.bars.width, old.bars.healthSize.height, old.bars.powerSize.height = 200, 24, 12
+            old.bars.cast.texture = "Flat"
+        else
+            -- V1 filled the missing width from the retired 78% Pet geometry.
+            old.bars.width = (260 - 81) * .78
+        end
+        old = Settings.PrepareLayout({ frames = { pet = old } }, style, GUF.defaults.version).frames.pet
+        desired = Settings.PrepareLayout({ frames = { pet = desired } }, style, GUF.defaults.version).frames.pet
+        for _, key in ipairs({ "scale", "position", "auras", "fading", "combatText" }) do desired[key] = nil end
+        rebasePet(pet, old, desired)
+    end
+    pet.nameDisplay, pet.text.threat, pet.text.rank = nil, nil, nil
+    pet.petAppearanceVersion = 1
+    return pet
 end
 
 -- Active tables stay authoritative. Missing snapshots use a private copy of the

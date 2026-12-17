@@ -18,7 +18,55 @@ local requestSources = { login = true, ["entering-world"] = true, ["combat-ended
     ["power-type"] = true, shapeshift = true, ["layout-selection"] = true, profile = true,
     ["unit-copy"] = true, reset = true, ["edit-mode"] = true, mover = true,
     ["visibility-restore"] = true, ["pending-tick"] = true, ["queued-edit"] = true,
-    settings = true, unspecified = true }
+    ["pet-changed"] = true, settings = true, unspecified = true }
+
+-- There is no permanent frame driver. Wake for a queued edit, late native
+-- host or deferred work. Combat/Edit Mode exits take over while restricted.
+local queued, retryQueued, retrying, attempts = false, false, false, 0
+local retryDelays = { .15, .5, 2 }
+local function blocked()
+    return not GUF.loggedIn or GUF.editing or GUF.Restricted()
+end
+local function flush()
+    queued = false
+    if blocked() then return end
+    if GUF.updateQueued then GUF.FlushQueuedUpdates() end
+    if GUF.resourceOptionsPending and not GUF.pending then
+        GUF.resourceOptionsPending = nil
+        if GUF.options and GUF.options:IsShown() then GUF.BuildOptions() end
+    end
+    if GUF.blizzardVisibilityPending and GUF.Runtime.Binding("visibility") then
+        GUF.ApplyBlizzardFrames()
+    end
+end
+
+local function retry()
+    retryQueued = false
+    if blocked() then return end
+    if not GUF.pending then attempts = 0; return end
+    attempts = attempts + 1
+    retrying = true
+    if not Updates.CleanupWaiting() then GUF.RequestApply(true, nil, "pending-tick") end
+    retrying = false
+    if not GUF.pending then attempts = 0 end
+    Updates.Wake()
+end
+
+function Updates.Wake(restart)
+    if restart and not retrying then attempts = 0 end
+    if blocked() then return end
+    if not queued and (GUF.updateQueued or GUF.blizzardVisibilityPending
+        or (GUF.resourceOptionsPending and not GUF.pending)) then
+        queued = true
+        C_Timer.After(0, flush)
+    end
+    -- Preserve unresolved work after the bounded probes. New readiness
+    -- events can wake it again without an endless failed full apply loop.
+    if GUF.pending and not retryQueued and not retrying and retryDelays[attempts + 1] then
+        retryQueued = true
+        C_Timer.After(retryDelays[attempts + 1], retry)
+    end
+end
 
 -- Caller labels are fixed public tokens, never event payloads, identities,
 -- preferences, errors or caller-stack strings. Diagnostics retain no history.
@@ -29,7 +77,7 @@ end
 
 -- All sources are literal code-site labels. Keep only aggregate counters and
 -- the set of causes awaiting the next pass, never event payloads or a history.
--- This replaces a pending=true write; it does not dispatch or defer any work.
+-- Coalesce requests without entering layout from a native callback.
 function GUF.QueueRecovery(source, entry, family)
     local request = GUF.LayoutTransitions.Current()
     if request and source ~= "layout-release" then request.cleanupWaiting = nil end
@@ -39,8 +87,15 @@ function GUF.QueueRecovery(source, entry, family)
     local key = source .. "/" .. unit
     if family and not GUF.Secret(family) and families[family] then key = key .. "/" .. family end
     if not GUF.pending then stats.recoveryStarts[key] = (stats.recoveryStarts[key] or 0) + 1 end
+    local perf = GUF.performance
+    if perf then
+        perf.count("recovery " .. key)
+        if perf.activeHook then perf.count("recovery from " .. perf.activeHook) end
+    end
+    local wake = not GUF.pending or not recoveryCauses[key]
     recoveryCauses[key] = true
     GUF.pending = true
+    if wake then Updates.Wake(true) end
 end
 
 function Updates.TakeRecovery(request)
@@ -148,6 +203,7 @@ end
 function Updates.RecordFull(request, reason)
     local source = Updates.Source(request.source)
     reason = reason or "unclassified"
+    if GUF.performance then GUF.performance.count("full apply " .. source .. "/" .. reason) end
     stats.full = stats.full + 1
     stats.fullSources[source] = (stats.fullSources[source] or 0) + 1
     stats.fullReasons[reason] = (stats.fullReasons[reason] or 0) + 1
@@ -243,7 +299,7 @@ function Updates.CanApply(request)
         local entry = GUF.frames[unit]
         local binding = entry and GUF.Runtime.Binding("layout", entry)
         if not entry or not entry.initialized then return false, unit .. "-not-ready" end
-        if not binding or binding.layout ~= request.layout then return false, unit .. "-layout-binding" end
+        if not binding or binding.layout ~= GUF.UnitLayout(unit, request.profile) then return false, unit .. "-layout-binding" end
         if next(entry.runtimeFailures or {}) then return false, unit .. "-failure" end
         if next(entry.runtimePending or {}) then return false, unit .. "-pending" end
         if next(entry.runtimeCleanup or {}) then return false, unit .. "-cleanup" end
@@ -289,8 +345,7 @@ function Updates.Apply(request)
     return true
 end
 
--- Reuse Core's frame driver. Values/events remain immediate; only explicit UI
--- structural edits coalesce until its next frame. Combat/Edit Mode retain intent.
+-- Explicit UI edits coalesce until the next dispatch.
 function GUF.FlushQueuedUpdates()
     local request = GUF.updateQueued
     if not request then return end

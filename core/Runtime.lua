@@ -45,10 +45,12 @@ local function copySettings(profile)
         threat = GUF.Copy(profile.threat), hideBlizzard = GUF.Copy(profile.hideBlizzard) }
 end
 
-function Runtime.Capture(request)
+function Runtime.Capture(request, reuseColors)
     if not GUF.LayoutTransitions.IsCurrent(request, request.layout) then return false end
     if not request.settingsSnapshot then
-        request.settingsSnapshot = copySettings(request.profile)
+        local colors = reuseColors and request.colorSettings
+        request.settingsSnapshot = colors and colors.layout == request.layout and colors.settings
+            or copySettings(request.profile)
         Runtime.initialSettings = Runtime.initialSettings or request.settingsSnapshot
     end
     return true
@@ -58,7 +60,8 @@ function Runtime.CaptureColors(request)
     if not GUF.LayoutTransitions.IsCurrent(request) then return false end
     local layout = GUF.db.general.frameStyle
     if not request.colorSettings or request.colorSettings.layout ~= layout then
-        request.colorSettings = { layout = layout, settings = copySettings(request.profile) }
+        local snapshot = request.layout == layout and request.settingsSnapshot
+        request.colorSettings = { layout = layout, settings = snapshot or copySettings(request.profile) }
     end
     return true
 end
@@ -75,7 +78,7 @@ end
 
 -- Read-only public settings, never a temporary replacement for GUF.db. An
 -- explicit operation sees its captured family; callbacks see its last binding.
-function Runtime.Settings(family, entry)
+local function settingsFor(family, entry)
     local explicit = GUF.Presentation.SampleSettings(entry)
     if explicit then return explicit end
     if Runtime.sample then return GUF.db end
@@ -86,6 +89,11 @@ function Runtime.Settings(family, entry)
     local binding = families[family] or shared.runtimeFamilies and shared.runtimeFamilies[family]
         or (owner == shared and latest[family])
     return binding and binding.settings or Runtime.lastSettings or Runtime.initialSettings or GUF.defaults
+end
+
+function Runtime.Settings(family, entry)
+    local unit = type(entry) == "string" and entry or entry and entry.unit
+    return GUF.UnitSettings(settingsFor(family, entry), unit)
 end
 
 function Runtime.Binding(family, entry)
@@ -169,28 +177,36 @@ local function fail(binding, reason, err)
 end
 
 local function invoke(binding, fn, ...)
+    local perf = GUF.performance
+    local start = perf and debugprofilestop and debugprofilestop()
     local previous, sample = current, Runtime.sample
     current, Runtime.sample = binding, nil
     local presentation = GUF.Presentation.Enter(GUF.Presentation.ForBinding(binding))
     local writers = GUF.NativeProperties and GUF.NativeProperties.CaptureWriters(binding.owner, binding.status == "applied")
-    local result = pack(pcall(fn, ...))
+    -- The live contract returns at most status, reason and pending work.
+    local ok, a, b, c = pcall(fn, ...)
     current, Runtime.sample = previous, sample
     GUF.Presentation.Leave(presentation)
-    if not result[1] then
+    if perf then perf.finish(binding.family, start) end
+    if not ok then
         if GUF.NativeProperties then GUF.NativeProperties.RestoreWriters(writers, binding.owner) end
-        fail(binding, "callback-error", result[2])
+        fail(binding, "callback-error", a)
         return false
     end
     if binding.status == "applied" then binding.alphaChanges = nil end
-    return true, unpack(result, 2, result.n)
+    return true, a, b, c
 end
 
 function Runtime.Apply(entry, family, request, fn, ...)
     local safe = family == "colors"
-    local layout = safe and request.colorSettings.layout or request.layout
+    local sharedLayout = safe and request.colorSettings.layout or request.layout
+    local settings = safe and request.colorSettings.settings or request.settingsSnapshot
+    settings = GUF.UnitSettings(settings, entry and entry.unit)
+    local layout = settings.general.frameStyle
     local function isCurrent()
-        return GUF.LayoutTransitions.IsCurrent(request) and GUF.db.general.frameStyle == layout
-            and (safe or request.layout == layout)
+        return GUF.LayoutTransitions.IsCurrent(request) and GUF.db.general.frameStyle == sharedLayout
+            and (not entry or GUF.UnitLayout(entry.unit) == layout)
+            and (safe or request.layout == sharedLayout)
     end
     if not isCurrent() then return false, "superseded" end
     local owner, families, failures = records(entry)
@@ -205,7 +221,7 @@ function Runtime.Apply(entry, family, request, fn, ...)
     stats[key][family] = (stats[key][family] or 0) + 1
     generation = generation + 1
     local cleanup = owner.runtimeCleanup and owner.runtimeCleanup[family]
-    local binding = { owner = owner, family = family, settings = safe and request.colorSettings.settings or request.settingsSnapshot,
+    local binding = { owner = owner, family = family, settings = settings,
         revision = request.revision, layout = layout, generation = generation,
         allocations = cleanup and cleanup.allocations or {}, reusable = cleanup and cleanup.reusable,
         status = "applying", attempts = previousFailure and previousFailure.revision == request.revision
@@ -275,17 +291,24 @@ function Runtime.Sample(fn, ...)
     return unpack(result, 2, result.n)
 end
 
-function Runtime.NativeCallback(binding, fn, ...)
-    if current and (not binding or binding.owner == current.owner) then return fn(...) end
-    local writers = GUF.NativeProperties.CaptureWriters(binding and binding.owner, true)
-    local result = pack(pcall(fn, ...))
-    if not result[1] then
-        GUF.NativeProperties.RestoreWriters(writers, binding and binding.owner)
-        if binding then fail(binding, "native-callback-error", result[2])
-        else GUF.QueueRecovery("native-callback-error"); reportError(result[2]) end
-        return
+function Runtime.NativeCallback(owner, family, id, fn, ...)
+    if current and (not owner or owner == current.owner) then return fn(...) end
+    local perf = GUF.performance
+    local previousHook
+    if perf then previousHook, perf.activeHook = perf.activeHook, id end
+    local start = perf and debugprofilestop and debugprofilestop()
+    local writers = GUF.NativeProperties.CaptureWriters(owner, true)
+    local ok, err = pcall(fn, ...)
+    if perf then
+        perf.activeHook = previousHook
+        perf.finish("native hook", start, id)
     end
-    return unpack(result, 2, result.n)
+    if not ok then
+        GUF.NativeProperties.RestoreWriters(writers, owner)
+        local binding = family and Runtime.Binding(family, owner)
+        if binding then fail(binding, "native-callback-error", err)
+        else GUF.QueueRecovery("native-callback-error"); reportError(err) end
+    end
 end
 
 function Runtime.Wrap(family, names, unit)
@@ -319,10 +342,13 @@ function Runtime.Request(fn, retry, change, source)
         return
     end
     Runtime.applying = true
+    local perf = GUF.performance
+    local start = perf and debugprofilestop and debugprofilestop()
     local writers = {}
-    for _, entry in pairs(GUF.frames) do writers[entry] = GUF.NativeProperties.CaptureWriters(entry) end
+    for _, entry in pairs(GUF.frames) do writers[entry] = GUF.NativeProperties.CaptureWriters(entry) or {} end
     local result = pack(pcall(fn, retry, change, source))
     Runtime.applying = nil
+    if perf then perf.finish("apply request", start) end
     if not result[1] then
         for entry, saved in pairs(writers) do GUF.NativeProperties.RestoreWriters(saved, entry) end
         local request = GUF.LayoutTransitions.Current()

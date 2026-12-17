@@ -21,8 +21,7 @@ local samples = {
 }
 local borderColors = { { .2, .6, 1 }, { .6, 0, 1 }, { 0, .6, 0 }, { .6, .4, 0 }, { .8, 0, 0 } }
 local hosts = {}
-local driver = GUF.Runtime.CreateFrame("Frame", nil, UIParent)
-driver:Hide()
+local previewTimer
 
 function GUF.SyncAuraPreviewVisibility()
     -- Alpha is reversible during combat; keep native containers updating normally underneath.
@@ -88,7 +87,7 @@ local function getButton(host, index)
     button:SetScript("OnLeave", hideTooltip)
     button:SetScript("OnHide", function(self)
         hideTooltip(self)
-        record.fakeStart, record.previewStarted = nil, nil
+        record.fakeStart, record.previewStarted, record.remaining = nil, nil, nil
         record.timer:SetText(""); record.duration:SetText(""); record.stack:SetText("")
         record.cooldown:Hide()
         self:ClearAllPoints()
@@ -106,6 +105,8 @@ local function updateTimer(record, now)
         record.cooldown:SetCooldown(start, duration)
     end
     local remaining = math.ceil(duration - elapsed)
+    if record.remaining == remaining then return end
+    record.remaining = remaining
     local label = remaining >= 60 and string.format("%dm", math.ceil(remaining / 60)) or tostring(remaining)
     record.timer:SetText(label)
     record.duration:SetText(label)
@@ -113,16 +114,19 @@ end
 
 function GUF.TickSpecimenAuras(entry)
     if not entry.frame:IsVisible() then return end
-    for _, host in pairs(entry.auraSamples or {}) do
+    if not entry.auraSamples then return end
+    local now = GetTime()
+    for _, host in pairs(entry.auraSamples) do
         if host.frame:IsShown() then
-            for i = 1, host.count do updateTimer(host.buttons[i], GetTime()) end
+            for i = 1, host.count do updateTimer(host.buttons[i], now) end
         end
     end
-    -- Flat's public sample geometry and cast/resource state only change when
-    -- rendered. RefreshAuraPreview already applies clearance in that pass;
-    -- ticking countdowns must not keep repositioning a settled preview.
-    if entry.specimenStyle == "flat" then return end
-    if entry.castAuraPreviewSettings and GUF.ApplyPreviewCastAuraLayout(entry, entry.auraSamples, entry.castAuraPreviewSettings, false)
+    -- Only recheck clearance once after a render or viewport resize.
+    -- Flat already completes its fit in the render pass.
+    if not entry.previewAuraPending then return end
+    entry.previewAuraPending = nil
+    if entry.specimenStyle ~= "flat" and entry.castAuraPreviewSettings
+        and GUF.ApplyPreviewCastAuraLayout(entry, entry.auraSamples, entry.castAuraPreviewSettings, false)
         and GUF.UpdateOptionsPreviewBounds then GUF.UpdateOptionsPreviewBounds(entry) end
 end
 
@@ -135,6 +139,7 @@ local function styleSample(record, section, frameCfg, seed, sample)
     local text = section.cfg
     -- The owned font strings above provide predictable sample timers, with the same styling as live text.
     record.cooldown:SetHideCountdownNumbers(true)
+    record.remaining = nil
     record.timer:SetShown(not text.disableBlizzardCC)
     record.duration:SetShown(text.durationText == true)
     record.stack:SetText(not text.disableStacks and seed % 3 == 0 and tostring(2 + seed % 5) or "")
@@ -304,19 +309,28 @@ function GUF.RefreshAuraPreview(specimen)
         if not host.previewUsed then host.frame:Hide(); host.anchor:Hide() end
     end
     GUF.ApplyPreviewCastAuraLayout(entry, pool, auras, true)
-    if entry.optionsPreview then entry.castAuraPreviewSettings = auras end
+    if entry.optionsPreview then entry.castAuraPreviewSettings, entry.previewAuraPending = auras, true end
     if not entry.optionsPreview then GUF.SyncAuraPreviewVisibility() end
+end
+
+local function tickConfigurationAuras()
+    local now = GetTime()
+    for _, host in pairs(hosts) do
+        if host.frame:IsShown() then
+            for i = 1, host.count do updateTimer(host.buttons[i], now) end
+        end
+    end
 end
 
 function GUF.SetConfigurationAuraPreview(enabled, unit)
     if enabled then
-        if GUF.Restricted() then return end
+        if GUF.Restricted() or not GUF.IsManagedUnit(unit) then return end
         GUF.auraPreviewUnit, GUF.auraPreviewStarted = unit, GUF.auraPreviewStarted or GetTime()
         GUF.RefreshAuraPreview()
-        driver:Show()
+        if not previewTimer then previewTimer = C_Timer.NewTicker(.1, tickConfigurationAuras) end
     else
         GUF.auraPreviewUnit, GUF.auraPreviewStarted = nil, nil
-        driver:Hide()
+        if previewTimer then previewTimer:Cancel(); previewTimer = nil end
         for _, host in pairs(hosts) do
             host.frame:Hide(); host.anchor:Hide()
         end
@@ -324,22 +338,3 @@ function GUF.SetConfigurationAuraPreview(enabled, unit)
     end
 end
 
-local elapsed = 0
-driver:SetScript("OnUpdate", function(_, delta)
-    if GUF.Restricted() then GUF.SetConfigurationMode(false); return end
-    elapsed = elapsed + delta
-    if elapsed < .1 then return end
-    elapsed = 0
-    local now = GetTime()
-    for _, host in pairs(hosts) do
-        if host.frame:IsShown() then
-            for i = 1, host.count do updateTimer(host.buttons[i], now) end
-        end
-    end
-end)
-driver:RegisterEvent("PLAYER_REGEN_DISABLED")
-driver:RegisterEvent("PLAYER_REGEN_ENABLED")
-driver:RegisterEvent("PLAYER_ENTERING_WORLD")
-driver:SetScript("OnEvent", function(_, event)
-    if event ~= "PLAYER_REGEN_ENABLED" and GUF.auraPreviewUnit then GUF.SetConfigurationMode(false) end
-end)

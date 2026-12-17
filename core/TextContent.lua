@@ -73,9 +73,32 @@ function GUF.ParseBarText(expression, kind, abbreviate)
     return parts
 end
 
+-- Profile merging deliberately skips ordered compositions. Repair malformed
+-- pieces here before either the editor or a live formatter reads them.
+local partStrings = { "prefix", "suffix", "join", "joinAfter", "joinSuffix", "text" }
+local function normalizeParts(parts)
+    for index = #parts, 1, -1 do
+        local part = parts[index]
+        if type(part) ~= "table" then
+            table.remove(parts, index)
+        elseif part.type == "literal" then
+            if type(part.text) ~= "string" then part.text = "" end
+            if part.value ~= nil and type(part.value) ~= "string" then part.value = nil end
+        elseif type(part.value) ~= "string" then
+            table.remove(parts, index)
+        else
+            for _, key in ipairs(partStrings) do
+                if part[key] ~= nil and type(part[key]) ~= "string" then part[key] = nil end
+            end
+        end
+    end
+end
+
 function GUF.NormalizeBarContent(field, options, side, kind)
     if type(field.parts) ~= "table" then
         field.parts = GUF.ParseBarText(field.expression or "", kind, field.abbreviate)
+    else
+        normalizeParts(field.parts)
     end
     -- Keep the saved composition; seed the new position-wide numeric controls
     -- from its existing number style instead of replacing its selected values.

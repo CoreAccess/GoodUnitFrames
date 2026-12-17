@@ -32,25 +32,23 @@ local function playerDisplayName(mode)
     return GUF.UnitNamePart(name, mode)
 end
 
-local function targetPlayerDisplayName(entry, mode)
+local function targetDisplayName(entry, mode)
     local unit = entry.frame.unit
     if GUF.Secret(unit) then return end
     if type(unit) ~= "string" then unit = "target" end
-    local player = UnitIsPlayer(unit)
-    if GUF.Secret(player) or not player then return end
-    -- GetUnitName abbreviates an off-realm identity with FOREIGN_SERVER_LABEL.
-    -- UnitName's first result is the character name, with realm kept separate.
-    local name = UnitName(unit)
-    if not GUF.Secret(name) and (type(name) ~= "string" or name == "") then return end
-    return GUF.UnitNamePart(name, mode), true
+    -- A SetText hook can still hold the previous target's name when an
+    -- identity notification arrives. Read this unit, including NPCs.
+    local name = GUF.Client.UnitDisplayName(unit)
+    if not GUF.Secret(name) and (type(name) ~= "string" or name == "") then return "" end
+    return GUF.UnitNamePart(name, mode)
 end
 
 function GUF.UpdateUnitName(entry)
     if not entry.name or entry.nameWriting then return end
     local cfg = GUF.Runtime.Settings("text", entry).frames[entry.unit]
-    local name, playerTarget
-    if entry.unit == "target" then name, playerTarget = targetPlayerDisplayName(entry, cfg.nameDisplay) end
-    if entry.unit == "pet" or (cfg.nameDisplay == "full" and not playerTarget)
+    local name
+    if entry.unit == "target" then name = targetDisplayName(entry, cfg.nameDisplay) end
+    if entry.unit == "pet" or (cfg.nameDisplay == "full" and entry.unit ~= "target")
         or (entry.unit == "player" and entry.frame.unit and entry.frame.unit ~= "player") then
         if entry.unitNameOwned then
             entry.nameWriting = true
@@ -60,10 +58,7 @@ function GUF.UpdateUnitName(entry)
         end
         return
     end
-    if not playerTarget then
-        if entry.unit == "player" then name = playerDisplayName(cfg.nameDisplay)
-        else name = GUF.UnitNamePart(entry.original.nameText, cfg.nameDisplay) end
-    end
+    if entry.unit == "player" then name = playerDisplayName(cfg.nameDisplay) end
     if not GUF.Secret(name) and name == nil then return end
     entry.nameWriting = true
     entry.name:SetText(name)
@@ -199,7 +194,7 @@ function GUF.StyleText(entry, text, kind, enabled)
     end
     original.writing = true
     local cfg, options = GUF.Runtime.Settings("text", entry).frames[entry.unit], GUF.Runtime.Settings("text", entry).frames[entry.unit].text[kind]
-    if kind == "health" then GUF.LayerHealthText(entry, text) end
+    if kind == "health" and (text.goodUnitFramesOwned or not options.fieldLayout) then GUF.LayerHealthText(entry, text) end
     if enabled then
         original.owned = true
         local size = GUF.PresentationTextSize(cfg, kind, GUF.Runtime.Settings("text", entry).general.frameStyle)
@@ -268,7 +263,9 @@ function GUF.CaptureText(entry)
     for _, kind in ipairs({ "health", "power" }) do
         if entry[kind] then
             GUF.StyleText(entry, entry[kind .. "Text"], kind, false)
-            for _, text in pairs(GUF.NativeTexts(entry, kind)) do GUF.StyleText(entry, text, kind, false) end
+            if not GUF.TextFrameSettings(entry).text[kind].fieldLayout then
+                for _, text in pairs(GUF.NativeTexts(entry, kind)) do GUF.StyleText(entry, text, kind, false) end
+            end
         end
     end
     entry.textCaptured = true
@@ -276,6 +273,7 @@ end
 
 function GUF.ApplyText(entry)
     local cfg = GUF.Runtime.Settings("text", entry).frames[entry.unit]
+    if entry.health then GUF.PrepareHealthTextLayer(entry) end
     if entry.name then
         -- The name-color hook is handled by Frames; protect its original color while restoring fonts.
         entry.nameColoring = true
@@ -290,13 +288,27 @@ function GUF.ApplyText(entry)
     end
     for _, kind in ipairs({ "health", "power" }) do
         if entry[kind] then
-            if cfg.text[kind].fieldLayout then GUF.PrepareBarFields(entry, kind) end
-            for _, text in pairs(GUF.NativeTexts(entry, kind)) do
-                leaseAlpha(text, (cfg.text[kind].fieldLayout or cfg.text[kind].split or cfg[kind .. "Text"] ~= "blizzard") and 0 or nil)
-                GUF.StyleText(entry, text, kind, true)
+            local options = cfg.text[kind]
+            local customSlots = options.fieldLayout or options.split
+            local slotsReady = not customSlots or GUF.PrepareBarFields(entry, kind, true) ~= nil
+            local rendered
+            if slotsReady then
+                if not options.fieldLayout then GUF.StyleText(entry, entry[kind .. "Text"], kind, true) end
+                rendered = GUF.UpdateBarText(entry, kind, true)
+            else
+                -- Keep native fields available during preflight. UpdateBarText
+                -- installs its owned one-field fallback if slots must wait.
+                for _, text in pairs(GUF.NativeTexts(entry, kind)) do leaseAlpha(text, nil) end
+                rendered = GUF.UpdateBarText(entry, kind, false)
             end
-            GUF.StyleText(entry, entry[kind .. "Text"], kind, true)
-            GUF.UpdateBarText(entry, kind)
+            local hideNative = entry[kind .. "FieldFallback"] == true or (slotsReady and rendered == true
+                and (options.fieldLayout or options.split or cfg[kind .. "Text"] ~= "blizzard"))
+            for _, text in pairs(GUF.NativeTexts(entry, kind)) do
+                leaseAlpha(text, hideNative and 0 or nil)
+                -- Hidden native fields keep their own parents, fonts and
+                -- anchors. Only the visible presentation needs styling.
+                if not hideNative then GUF.StyleText(entry, text, kind, true) end
+            end
         end
     end
     GUF.Presentation.Feature(entry, "refreshText")

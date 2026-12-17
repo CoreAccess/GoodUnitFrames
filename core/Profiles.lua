@@ -45,8 +45,8 @@ function GUF.AttachProfile()
     if type(storage.profiles) ~= "table" then storage.profiles = {} end
     storage.profileKeys = nil
     if type(storage.profiles.Default) ~= "table" then storage.profiles.Default = GUF.Copy(GUF.factoryDefaults) end
-    for _, profile in pairs(storage.profiles) do
-        if type(profile) == "table" then GUF.Settings.PrepareProfile(profile) end
+    for key, profile in pairs(storage.profiles) do
+        if type(key) == "string" and type(profile) == "table" then GUF.Settings.PrepareProfile(profile) end
     end
     local name = storage.selectedProfile
     if type(name) ~= "string" or type(storage.profiles[name]) ~= "table" then
@@ -59,8 +59,10 @@ end
 
 function GUF.ProfileNames(excludeCurrent)
     local names = {}
-    for name in pairs(GUF.profileStorage and GUF.profileStorage.profiles or {}) do
-        if not excludeCurrent or name ~= GUF.profileName then names[#names + 1] = name end
+    for name, profile in pairs(GUF.profileStorage and GUF.profileStorage.profiles or {}) do
+        if type(name) == "string" and type(profile) == "table" and (not excludeCurrent or name ~= GUF.profileName) then
+            names[#names + 1] = name
+        end
     end
     table.sort(names)
     return names
@@ -100,7 +102,7 @@ function GUF.CreateProfile(name, useDefaults)
 end
 
 function GUF.CopyProfile(source)
-    if not GUF.profileStorage or source == GUF.profileName or not GUF.profileStorage.profiles[source] then return end
+    if not GUF.profileStorage or source == GUF.profileName or type(GUF.profileStorage.profiles[source]) ~= "table" then return end
     if not available() then return end
     GUF.profileStorage.profiles[GUF.profileName] = GUF.Copy(GUF.profileStorage.profiles[source])
     applyProfile()

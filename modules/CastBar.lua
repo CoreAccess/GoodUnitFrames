@@ -246,7 +246,7 @@ function GUF.CastAuraBounds(entry)
     local nativeDisplay = nativeCastBar(entry)
     local bar = sample and entry.castBar or GUF.UsesNativeCastBar(entry) and nativeDisplay or entry.castBar
     if not bar or (bar.IsForbidden and bar:IsForbidden()) then return end
-    if not sample and GUF.UsesNativeCastBar(entry) and (entry.unit == "player" or entry.unit == "pet") and GUF.Runtime.Settings("cast", entry).hideBlizzard.cast then return end
+    if not sample and GUF.UsesNativeCastBar(entry) and entry.unit == "player" and GUF.Runtime.Settings("cast", entry).hideBlizzard.cast then return end
     local shown = bar:IsShown()
     if GUF.Secret(shown) or not shown then return end
     local prefix = bar:GetName()
@@ -266,24 +266,51 @@ function GUF.CastAuraBounds(entry)
     return { left = rect.left - gap, bottom = rect.bottom - gap, right = rect.right + gap, top = rect.top + gap }
 end
 
-local castAuraPending = {}
-local castAuraDriver = GUF.Runtime.CreateFrame("Frame")
-castAuraDriver:Hide()
-local function queueCastAuras(entry)
-    if entry.configurationPreview then return end
-    castAuraPending[entry] = { cast = GUF.Runtime.Binding("cast", entry), auras = GUF.Runtime.Binding("auras", entry),
-        layout = GUF.Runtime.Binding("layout", entry) }
-    castAuraDriver:Show()
-end
-GUF.QueueCastAuraPositions = queueCastAuras
-castAuraDriver:SetScript("OnUpdate", function()
-    castAuraDriver:Hide()
+local castAuraPending, castAuraQueued = {}, false
+local function flushCastAuras()
+    castAuraQueued = false
     for entry, token in pairs(castAuraPending) do
         castAuraPending[entry] = nil
         if GUF.Runtime.IsBinding(token.cast, "cast", entry) and GUF.Runtime.IsBinding(token.auras, "auras", entry)
             and GUF.Runtime.IsBinding(token.layout, "layout", entry) then GUF.RefreshCastAuraPositions(entry) end
     end
-end)
+end
+
+local function queueCastAuras(entry)
+    if entry.configurationPreview then return end
+    local token = castAuraPending[entry] or {}
+    token.cast, token.auras = GUF.Runtime.Binding("cast", entry), GUF.Runtime.Binding("auras", entry)
+    token.layout = GUF.Runtime.Binding("layout", entry)
+    castAuraPending[entry] = token
+    if not castAuraQueued then castAuraQueued = true; C_Timer.After(0, flushCastAuras) end
+end
+GUF.QueueCastAuraPositions = queueCastAuras
+
+-- One temporary timer for tenths labels. The client drives duration-backed
+-- fills and we leave no running timer after the last visible cast ends.
+local clocks, clock = {}
+local function tickCastTimes()
+    for entry, item in pairs(clocks) do
+        local state = item.state
+        local visible = item.bar:IsVisible()
+        if not GUF.Secret(visible) and visible and (state.duration or state.endTime)
+            and GUF.Runtime.IsBinding(state.runtimeBinding, "cast", entry) then
+            GUF.Runtime.Refresh(entry, "cast", item.update, item.argument)
+        else clocks[entry] = nil end
+    end
+    if not next(clocks) then clock:Cancel(); clock = nil end
+end
+
+function GUF.SetCastClock(entry, state, bar, update, argument)
+    if not update then
+        if clocks[entry] and clocks[entry].state == state then clocks[entry] = nil end
+        return
+    end
+    local item = clocks[entry] or {}
+    item.state, item.bar, item.update, item.argument = state, bar, update, argument
+    clocks[entry] = item
+    if not clock then clock = C_Timer.NewTicker(.05, tickCastTimes) end
+end
 
 local function watchNativeCastBar(entry)
     local bar = nativeCastBar(entry)
@@ -291,16 +318,30 @@ local function watchNativeCastBar(entry)
     entry.castAuraHooks = entry.castAuraHooks or {}
     if not entry.castAuraHooks[bar] then
         entry.castAuraHooks[bar] = true
-        local function refresh()
-            if entry.nativeCastStyle and entry.nativeCastStyle.writing then return end
-            if GUF.RefreshNativeCastArtwork then GUF.RefreshNativeCastArtwork(entry, bar) end
+        local function writing() return entry.nativeCastStyle and entry.nativeCastStyle.writing end
+        local function geometryChanged()
             queueCastAuras(entry)
-            if GUF.QueueNativeCastRefresh then GUF.QueueNativeCastRefresh(entry) end
+            GUF.QueueNativeCastRefresh(entry)
         end
-        -- Observe native lifecycle without replacing scripts. Refresh only
-        -- leased cast artwork, owned labels and owned aura proxies.
-        for _, script in ipairs({ "OnShow", "OnHide", "OnSizeChanged" }) do GUF.NativeProperties.HookScript("CastBar:script:1", bar, script, refresh) end
-        for _, method in ipairs({ "SetPoint", "SetScale", "SetParent" }) do GUF.NativeProperties.Hook("CastBar:1", bar, method, refresh) end
+        -- Showing or hiding a cast is not a change to its native anchors.
+        -- Reapplying geometry here could queue a full recovery every fight.
+        GUF.NativeProperties.HookScript("CastBar:script:1", bar, "OnShow", function()
+            GUF.RefreshNativeCastArtwork(entry, bar)
+            GUF.RefreshNativeCastValues(entry)
+            queueCastAuras(entry)
+        end, writing)
+        GUF.NativeProperties.HookScript("CastBar:script:1", bar, "OnHide", function()
+            local state = entry.nativeCastStyle
+            if state and state.bar == bar then
+                state.duration, state.endTime = nil, nil
+                GUF.SetCastClock(entry, state)
+            end
+            queueCastAuras(entry)
+        end, writing)
+        GUF.NativeProperties.HookScript("CastBar:script:1", bar, "OnSizeChanged", geometryChanged, writing)
+        for _, method in ipairs({ "SetPoint", "SetScale", "SetParent" }) do
+            GUF.NativeProperties.Hook("CastBar:1", bar, method, geometryChanged, writing)
+        end
     end
     return bar
 end
@@ -361,6 +402,9 @@ end
 
 local function clearCast(entry)
     local bar = entry.castBar
+    if bar.cleared then return end
+    GUF.SetCastClock(entry, bar)
+    bar:SetScript("OnUpdate", nil)
     bar.empowered = nil
     clearEmpowerStages(bar)
     bar.duration, bar.startTime, bar.endTime = nil, nil, nil
@@ -371,15 +415,20 @@ local function clearCast(entry)
     bar.icon:Hide()
     bar.spark:Hide()
     bar:Hide()
+    bar.cleared = true
 end
 
 local function updateTime(entry)
     local bar, cfg = entry.castBar, GUF.Runtime.Settings("cast", entry).frames[entry.unit].bars.cast
     if bar.duration then
-        if cfg.time.enabled then bar.time:SetFormattedText("%.1f", bar.duration:GetRemainingDuration()) end
+        if not cfg.time.enabled then return end
+        local remaining = bar.duration:GetRemainingDuration()
+        if number(remaining) and remaining <= 0 then clearCast(entry); return end
+        bar.time:SetFormattedText("%.1f", remaining)
     elseif bar.startTime then
         local now = GetTime()
         local remaining = math.max(0, bar.endTime - now)
+        if remaining == 0 then clearCast(entry); return end
         bar:SetValue(bar.channel and remaining or math.max(0, now - bar.startTime))
         if cfg.time.enabled then bar.time:SetFormattedText("%.1f", remaining) end
     end
@@ -389,7 +438,8 @@ local function updateCast(entry)
     local bar, root = entry.castBar, GUF.Runtime.Settings("cast", entry).frames[entry.unit]
     if GUF.UsesNativeCastBar(entry) or not root.bars.cast.enabled then clearCast(entry); return end
     local cfg, unit = root.bars.cast, entry.frame.unit or entry.unit
-    if not UnitExists(unit) then clearCast(entry); return end
+    local exists = UnitExists(unit)
+    if not GUF.Secret(exists) and not exists then clearCast(entry); return end
     local fractions = readEmpowerFractions(unit)
     local ok, name, _, texture, startTime, endTime, _, _, notInterruptible = pcall(UnitCastingInfo, unit)
     if not ok then name = nil end
@@ -408,6 +458,7 @@ local function updateCast(entry)
         end
     end
     if not present then clearCast(entry); return end
+    bar.cleared = nil
     if fractions then channel, empowered = true, true end
     bar.channel, bar.empowered = channel and not empowered, empowered
     bar.duration = nil
@@ -448,6 +499,8 @@ local function updateCast(entry)
     bar.spark:Show()
     bar:Show()
     updateEmpowerStages(bar, fractions)
+    bar:SetScript("OnUpdate", not bar.duration and bar.animate or nil)
+    GUF.SetCastClock(entry, bar, bar, bar.duration and cfg.time.enabled and updateTime or nil, entry)
     updateTime(entry)
 end
 
@@ -646,37 +699,58 @@ local function createCastBar(entry)
     local bar = GUF.CreateCastBarPresentation(entry.frame)
     entry.castBar = bar
     local function auraClearance()
-        if GUF.RefreshCastAuraPositions then GUF.RefreshCastAuraPositions(entry) end
+        queueCastAuras(entry)
+        if bar.managed and bar.duration and bar:IsShown() and GUF.Runtime.Settings("cast", entry).frames[entry.unit].bars.cast.time.enabled then
+            GUF.SetCastClock(entry, bar, bar, updateTime, entry)
+        end
     end
     GUF.NativeProperties.HookScript("CastBar:script:2", bar, "OnShow", auraClearance)
     GUF.NativeProperties.HookScript("CastBar:script:3", bar, "OnHide", auraClearance)
+    -- Only clients without duration-backed fills need smooth timestamp updates.
+    bar.animate = function(self)
+        if not self.managed or entry.castBar ~= self or not GUF.Runtime.IsBinding(self.runtimeBinding, "cast", entry) then
+            self:SetScript("OnUpdate", nil)
+            return
+        end
+        GUF.Runtime.Refresh(entry, "cast", updateTime, entry)
+    end
+    bar.created = true
+    GUF.Runtime.Constructed()
+    return bar
+end
+
+function GUF.RefreshCastForUnit(entry, refreshArtwork)
+    local bar = entry.castBar
+    if bar and bar.managed and GUF.Runtime.IsBinding(bar.runtimeBinding, "cast", entry) then
+        if refreshArtwork then GUF.RefreshNativeCastArtwork(entry) end
+        GUF.Runtime.Refresh(entry, "cast", updateCast, entry)
+    else GUF.RefreshNativeCastValues(entry) end
+end
+
+local function watchCasts(entry)
+    if entry.castEvents then return end
     local events = GUF.Runtime.CreateFrame("Frame")
-    bar.events = events
+    entry.castEvents = events
     for _, event in ipairs({ "UNIT_SPELLCAST_START", "UNIT_SPELLCAST_STOP", "UNIT_SPELLCAST_FAILED",
         "UNIT_SPELLCAST_INTERRUPTED", "UNIT_SPELLCAST_DELAYED", "UNIT_SPELLCAST_CHANNEL_START",
         "UNIT_SPELLCAST_CHANNEL_UPDATE", "UNIT_SPELLCAST_CHANNEL_STOP", "UNIT_SPELLCAST_EMPOWER_START",
         "UNIT_SPELLCAST_EMPOWER_UPDATE", "UNIT_SPELLCAST_EMPOWER_STOP", "UNIT_SPELLCAST_INTERRUPTIBLE",
-        "UNIT_SPELLCAST_NOT_INTERRUPTIBLE" }) do events:RegisterUnitEvent(event, entry.unit) end
-    for _, event in ipairs({ "PLAYER_TARGET_CHANGED", "UNIT_TARGET", "UNIT_PET", "PLAYER_ENTERING_WORLD" }) do
-        events:RegisterEvent(event)
+        "UNIT_SPELLCAST_NOT_INTERRUPTIBLE" }) do
+        GUF.Client.RegisterDisplayEvent(events, event, entry.unit)
     end
-    events:SetScript("OnEvent", function()
-        if not bar.managed or entry.castBar ~= bar or not GUF.Runtime.IsBinding(bar.runtimeBinding, "cast", entry) then return end
-        if GUF.RefreshNativeCastArtwork then GUF.RefreshNativeCastArtwork(entry) end
-        GUF.Runtime.Refresh(entry, "cast", updateCast, entry)
+    events:RegisterEvent("PLAYER_ENTERING_WORLD")
+    if entry.unit == "target" then events:RegisterEvent("PLAYER_TARGET_CHANGED") end
+    events:SetScript("OnEvent", function(_, event, unit)
+        if event ~= "PLAYER_ENTERING_WORLD" and event ~= "PLAYER_TARGET_CHANGED" then
+            -- A restricted event token cannot be compared. The registration
+            -- already limits the possible units, so reread this frame's cast.
+            if not GUF.Secret(unit) and not GUF.Client.DisplaysUnit(entry, unit) then return end
+            if GUF.performance then GUF.performance.count(event) end
+        end
+        GUF.RefreshCastForUnit(entry, event == "UNIT_SPELLCAST_START" or event == "UNIT_SPELLCAST_CHANNEL_START"
+            or event == "UNIT_SPELLCAST_EMPOWER_START" or event == "PLAYER_TARGET_CHANGED")
     end)
-    -- Player/Target cast events wake the owned view immediately. Only a visible
-    -- cast needs timing/metadata fallback polling; dormant units have no driver.
-    local elapsed = 0
-    bar:SetScript("OnUpdate", function(_, delta)
-        if not bar.managed or entry.castBar ~= bar or not GUF.Runtime.IsBinding(bar.runtimeBinding, "cast", entry) then return end
-        elapsed = elapsed + delta
-        if elapsed >= .1 then elapsed = 0; GUF.Runtime.Refresh(entry, "cast", updateCast, entry) end
-        if bar:IsShown() then GUF.Runtime.Refresh(entry, "cast", updateTime, entry) end
-    end)
-    bar.created = true
     GUF.Runtime.Constructed()
-    return bar
 end
 
 function GUF.PositionCastBar(entry)
@@ -697,13 +771,17 @@ function GUF.PositionCastBar(entry)
 end
 
 function GUF.ApplyCastBar(entry)
+    watchCasts(entry)
     local root, bar = GUF.Runtime.Settings("cast", entry).frames[entry.unit], entry.castBar
     local native = watchNativeCastBar(entry)
     queueCastAuras(entry)
     if GUF.UsesNativeCastBar(entry) then
         local status, reason = GUF.SetNativeCastArtworkHidden(entry, native, false)
         if status ~= "released" then return status, reason end
-        if bar then bar.managed = false; clearCast(entry) end
+        if bar then
+            bar.managed, bar.runtimeBinding = false, nil
+            clearCast(entry)
+        end
         return GUF.ApplyNativeCastBar(entry)
     end
     GUF.ReleaseNativeCastBar(entry)

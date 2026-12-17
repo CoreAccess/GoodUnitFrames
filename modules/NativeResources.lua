@@ -2,6 +2,10 @@ local _, GUF = ...
 
 -- This bridge owns cosmetic leases only. Native resource controllers stay live.
 local nativeOwners, suppressed = {}, {}
+local revision = 0
+function GUF.InvalidateResourceHosts()
+    revision = revision + 1
+end
 local function leaseAlpha(region, value)
     return GUF.RegionAlpha(region, value, false, "ComboPoints", value == nil)
 end
@@ -33,19 +37,37 @@ local function nativeFrames(entry)
 end
 
 function GUF.UpdateNativeResourceOwnership(entry, owns)
-    nativeOwners[entry] = owns and nativeFrames(entry) or nil
-    local desired = {}
-    for _, frames in pairs(nativeOwners) do
-        for _, frame in pairs(frames) do desired[frame] = true end
+    local row = entry.comboRow
+    local current = nativeOwners[entry]
+    if not owns and not current and not entry.resourceReleasePending then return end
+    if owns and row and current and not entry.resourceReleasePending and current.revision == revision and current.kind == row.kind
+        and current.main == row.nativeMainReady and current.aux == row.nativeAuxReady then return end
+    if GUF.performance then GUF.performance.count("resource ownership") end
+    local desiredForEntry = {}
+    if owns then
+        -- Optional native globals can leave holes before a valid controller.
+        for _, frame in pairs(nativeFrames(entry)) do desiredForEntry[frame] = true end
     end
+    if owns and row then
+        nativeOwners[entry] = { frames = desiredForEntry, kind = row.kind,
+            main = row.nativeMainReady, aux = row.nativeAuxReady, revision = revision }
+    else nativeOwners[entry] = nil end
+    local desired = {}
+    for _, owner in pairs(nativeOwners) do
+        for frame in pairs(owner.frames) do desired[frame] = true end
+    end
+    entry.resourceReleasePending = nil
     for frame in pairs(suppressed) do
         if not desired[frame] then
-            if leaseAlpha(frame, nil) then suppressed[frame] = nil end
+            if leaseAlpha(frame, nil) then suppressed[frame] = nil
+            else entry.resourceReleasePending = true end
         end
     end
     for frame in pairs(desired) do
-        suppressed[frame] = true
-        leaseAlpha(frame, 0)
+        if not suppressed[frame] then
+            if leaseAlpha(frame, 0) then suppressed[frame] = true
+            else GUF.InvalidateResourceHosts() end
+        end
     end
 end
 

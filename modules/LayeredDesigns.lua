@@ -36,7 +36,7 @@ function GUF.LayeredOrbitAngle(unit, kind, entry)
 end
 
 function GUF.LayeredDesignSettings(unit, entry)
-    if unit ~= "player" and unit ~= "target" then return end
+    if not GUF.IsManagedUnit(unit) then return end
     local cfg = entry and GUF.PresentationFrameSettings(entry) or GUF.db and GUF.Runtime.Settings("layout", unit).frames[unit]
     local settings = cfg and cfg.design and cfg.design.layered
     local style = entry and entry.configurationPreview and entry.presentationStyle or GUF.db and GUF.Runtime.Settings("layout", entry or unit).general.frameStyle

@@ -23,7 +23,7 @@ end
 
 function GUF.ArtisticPortraitReferenceArtwork(unit)
     -- A fixed common reference: target identity must never change bar geometry.
-    if unit == "player" or unit == "target" then return playerPortraitReference end
+    if GUF.IsManagedUnit(unit) then return playerPortraitReference end
     return portraitArt
 end
 
@@ -31,15 +31,12 @@ function GUF.ArtisticBarHost(entry, kind)
     return GUF.Presentation.Role(entry, kind) or entry[kind]
 end
 
--- Owned Retail bars do not need native amount-driven geometry to be readable.
--- Keep Forever Target's existing native geometry path; Player isolation is
--- already shared by its owned resource renderers on both clients.
+-- All owned bar pairs, including Forever Target, use public layout geometry.
+-- A protected or hidden native fill cannot block the visible text hosts.
 function GUF.ArtisticNativeBarsIsolated(entry, state)
     state = state or entry.artisticLayout
     return GUF.IsManagedUnit(entry.unit) and state ~= nil and state.renderBars ~= nil
-        and (entry.unit == "player" or GUF.isRetail)
 end
-
 function GUF.BarTextHost(entry, kind)
     if kind == "health" and entry.predictions then return entry.predictions.textLayer end
     if kind == "health" and entry.configurationPreview and entry.textLayer then return entry.textLayer end
@@ -122,9 +119,9 @@ local function suppressNativeDecorations(entry)
         regions.fullPower = entry.power and entry.power.FullPowerFrame
         regions.powerFeedback = entry.power and entry.power.FeedbackFrame
         regions.powerSpark = entry.power and entry.power.Spark
-        if GUF.isRetail and state.renderBars then
+        if state.renderBars then
             -- This red damage trail is a Health sibling, not a Power effect.
-            -- Its native placement can overlap the owned Artistic Power row.
+            -- Both clients can place it over the owned Artistic Power row.
             regions.healthLoss = GUF.Client.ResolvePlayerHealthLoss(entry)
             local effects = GUF.Client.ResolvePlayerPowerEffects(entry.power)
             for key, region in pairs(effects or {}) do regions[key] = region end
@@ -166,13 +163,24 @@ local function suppressNativeDecorations(entry)
         state.powerFeedbackHooks[powerFeedback] = watched
         for _, method in ipairs({ "Initialize", "StartFeedbackAnim" }) do
             if not watched[method] and type(powerFeedback[method]) == "function" then
+                local initialize = method == "Initialize"
                 GUF.NativeProperties.Hook("ArtisticLayout:2", powerFeedback, method, function()
                     -- Ignore native amounts passed to the controller. Reconcile
                     -- cosmetic leases after it initializes/starts an effect;
                     -- released or replaced hosts cannot reacquire ownership.
                     if state.active and state.renderBars and entry.power
                         and entry.power.FeedbackFrame == powerFeedback then
-                        GUF.SuppressArtisticNativeBars(entry)
+                        -- A gain/loss animation does not change the bar tree.
+                        -- Only initialization can introduce new effect regions.
+                        leaseAlpha(powerFeedback, 0)
+                        if initialize then
+                            for _, effect in pairs(GUF.Client.ResolvePlayerPowerEffects(entry.power) or {}) do
+                                if not effect.goodUnitFramesOwned then
+                                    state.hidden[effect] = true
+                                    leaseAlpha(effect, 0)
+                                end
+                            end
+                        end
                     end
                 end)
                 watched[method] = true
@@ -198,7 +206,8 @@ function GUF.SuppressArtisticNativeBars(entry)
         leaseAlpha(region, 0)
     end
     local function textures(owner)
-        if not owner or GUF.IsUnmanagedUnitFrame(owner) or owner.goodUnitFramesOwned then return end
+        if not owner or GUF.IsOtherUnitFrame(owner, entry.frame) or GUF.Client.IsComboController(owner)
+            or owner.goodUnitFramesOwned then return end
         if owner.GetRegions then
             for _, region in pairs({ owner:GetRegions() }) do
                 if region:GetObjectType() == "Texture" then suppress(region) end
@@ -230,7 +239,6 @@ function GUF.SyncArtisticRenderedBar(entry, kind)
     local render = state and state.active and state.renderBars and state.renderBars[kind]
     if not render or state.renderWriting then return end
     state.renderWriting = true
-    GUF.SuppressArtisticNativeBars(entry)
     local unit, cfg = entry.frame.unit or entry.unit, GUF.Runtime.Settings("colors", entry).frames[entry.unit]
     local exists = UnitExists(unit)
     if not GUF.Secret(exists) and not exists then
@@ -238,23 +246,8 @@ function GUF.SyncArtisticRenderedBar(entry, kind)
         state.renderWriting = nil
         return
     end
-    -- DinoUnitFrames' model: read the unit directly on target/unit events.
-    -- Hidden native bars are not a source of range, value, tint or opacity.
-    local value, maximum, r, g, b
-    if kind == "health" then
-        value, maximum = UnitHealth(unit), UnitHealthMax(unit)
-        r, g, b = GUF.HealthColor(unit, cfg)
-    else
-        local powerType = UnitPowerType(unit)
-        value, maximum = UnitPower(unit, powerType), UnitPowerMax(unit, powerType)
-        r, g, b = GUF.PowerColor(unit, cfg)
-    end
-    -- The new Player presentation preserves its explicitly selected native
-    -- color policy using captured presentation, never native fill geometry.
-    if entry.unit == "player" and ((kind == "health" and cfg.healthColor == "blizzard")
-        or (kind == "power" and cfg.bars.powerMode == "blizzard")) then
-        r, g, b = GUF.BlizzardTextureColor(entry, kind)
-    end
+    local value, maximum, powerType = GUF.ReadBarAmounts(unit, kind)
+    local r, g, b = GUF.RenderedBarColor(entry, unit, kind, cfg, entry.unit == "player")
     render:SetMinMaxValues(0, maximum)
     render:SetValue(value)
     -- Keep StatusBar tint neutral; pass opaque color components only to the
@@ -267,6 +260,7 @@ function GUF.SyncArtisticRenderedBar(entry, kind)
     end
     render:SetShown(kind ~= "power" or not state.noPower)
     state.renderWriting = nil
+    return value, maximum, powerType
 end
 
 function GUF.PrintArtisticTargetBars()
@@ -410,7 +404,7 @@ local function yes(value)
 end
 
 local function compact(unit)
-    return unit == "pet" and .78 or unit == "targettarget" and .62 or 1
+    return unit == "targettarget" and .62 or 1
 end
 
 local function legacyDimensions(unit, cfg)
@@ -444,14 +438,14 @@ function GUF.ArtisticMinimumPortraitScale(cfg)
 end
 
 function GUF.ArtisticPortraitScaleLimits(unit)
-    if unit == "player" or unit == "target" then
+    if GUF.IsManagedUnit(unit) then
         return GUF.ArtisticMinimumPortraitScale(GUF.Runtime.Settings("layout", unit).frames[unit]), 1.5
     end
     return 1, 1.5
 end
 
 function GUF.NormalizeArtisticPortraitSizing(unit, cfg)
-    if unit ~= "player" and unit ~= "target" then return end
+    if not GUF.IsManagedUnit(unit) then return end
     local artistic = cfg.artistic
     local geometry = artistic.playerGeometry
     if type(geometry) ~= "table" then return end
@@ -495,7 +489,7 @@ function GUF.ArtisticBarLimits(unit, kind)
     local scale = compact(unit)
     local minimum = math.ceil((kind == "health" and 12 or 8) * scale)
     local maximum = 100
-    if unit == "player" or unit == "target" then
+    if GUF.IsManagedUnit(unit) then
         local cfg = GUF.Runtime.Settings("layout", unit).frames[unit]
         local key = kind == "name" and "header" or kind
         maximum = math.max(minimum, math.min(maximum,
@@ -505,7 +499,7 @@ function GUF.ArtisticBarLimits(unit, kind)
 end
 
 function GUF.ArtisticBarSize(unit, kind, config)
-    if unit == "player" or unit == "target" then
+    if GUF.IsManagedUnit(unit) then
         local geometry = (config or GUF.Runtime.Settings("layout", unit).frames[unit]).artistic.playerGeometry
         return math.max(80, geometry.width - GUF.ArtisticBasePortraitWidth(unit, config) - 6),
             kind == "health" and geometry.health or geometry.power
@@ -522,7 +516,7 @@ function GUF.ArtisticBarSize(unit, kind, config)
 end
 
 function GUF.ArtisticDimensions(unit, config)
-    if unit == "player" or unit == "target" then
+    if GUF.IsManagedUnit(unit) then
         local geometry = (config or GUF.Runtime.Settings("layout", unit).frames[unit]).artistic.playerGeometry
         return math.max(geometry.width, GUF.ArtisticBasePortraitWidth(unit, config) + 86), geometry.header + geometry.health + geometry.power + 4
     end
@@ -537,7 +531,7 @@ end
 -- The stack-fitting reference owns core placement only. The actual portrait
 -- uses a fixed 100% baseline and the separately reported Portrait scale.
 function GUF.ArtisticBasePortraitWidth(unit, config)
-    if unit == "player" or unit == "target" then
+    if GUF.IsManagedUnit(unit) then
         local geometry, source = (config or GUF.Runtime.Settings("layout", unit).frames[unit]).artistic.playerGeometry, GUF.ArtisticPortraitReferenceArtwork(unit)
         local height = geometry.header + geometry.health + geometry.power + 4
         return height * source.diameter / (source.paintBottom - source.paintTop)
@@ -547,7 +541,7 @@ end
 
 function GUF.ArtisticPortraitWidth(unit, config)
     local baseline = GUF.ArtisticBasePortraitWidth(unit, config)
-    if unit == "player" or unit == "target" then
+    if GUF.IsManagedUnit(unit) then
         local source = GUF.ArtisticPortraitReferenceArtwork(unit)
         baseline = portraitScaleHeight * source.diameter / (source.paintBottom - source.paintTop)
     end
@@ -977,17 +971,9 @@ function GUF.RestoreArtisticBarGeometry(entry, region)
     if region ~= entry.frame and not geometry then return false end
     local kind = region == entry.health and "health" or region == entry.power and "power"
     local render = kind and state.renderBars and state.renderBars[kind]
-    if render then
-        -- Native retarget/classification callbacks may reset their hidden bars.
-        -- Repair only our presentation, never the native bar that invoked us.
-        -- In particular, its protection/geometry must not gate owned updates.
-        local writing, geometryWriting = entry.layoutWriting, GUF.geometryWriting
-        entry.layoutWriting, GUF.geometryWriting = true, true
-        GUF.LayoutArtisticRenderedBar(entry, kind, geometry.x, geometry.y, geometry.width, geometry.height)
-        entry.layoutWriting, GUF.geometryWriting = writing, geometryWriting
-        if entry.comboRow then GUF.LayoutTargetComboStack(entry, true) end
-        return true
-    end
+    -- These callbacks belong to the native bar. Its own size/anchor changes
+    -- do not move the independent presentation or its segmented row.
+    if render then return true end
     if GUF.Restricted() then
         local ok, protected = pcall(region.IsProtected, region)
         if not ok or GUF.Secret(protected) or protected then return false end
@@ -1105,34 +1091,14 @@ local function barMasks(entry, state, bar, known)
     end
 end
 
-function GUF.RefreshArtisticBarPresentation(entry)
+-- Native show and classification callbacks can all run for one retarget.
+-- The owned bars keep their anchors. Rebind media once after Blizzard settles.
+local function queuePresentation(entry)
     local state = entry.artisticLayout
-    if entry.unit ~= "target" or not state or not state.active or not state.renderBars
-        or not state.barGeometry or state.presentationWriting or entry.layoutWriting or GUF.editing then
-        if entry.unit == "target" and GUF.Layouts.NeedsLiveApply(entry) then GUF.DeferRuntime("native-readiness") end
-        return
+    if state and state.active and state.renderBars and not entry.layoutWriting and not GUF.editing then
+        GUF.QueueUnitRefresh(entry, "media")
     end
-    state.presentationWriting = true
-    -- A cosmetic post-update repair, not a full secure layout application.
-    -- Native classification writes fill atlases and masks after unit values.
-    GUF.LayoutArtisticRenderedLayers(entry)
-    GUF.SyncArtisticPowerLayout(entry)
-    GUF.RestoreArtisticBarGeometry(entry, entry.health)
-    GUF.RestoreArtisticBarGeometry(entry, entry.power)
-    GUF.ApplyBars(entry)
-    for _, kind in ipairs({ "health", "power" }) do
-        local bar, geometry = entry[kind], state.barGeometry[entry[kind]]
-        if bar and geometry then
-            -- Only owned StatusBars receive values from addon callbacks. Native
-            -- TextStatusBars run Blizzard text scripts when SetValue is called.
-            GUF.SyncArtisticRenderedBar(entry, kind)
-            GUF.UpdateBarText(entry, kind)
-        end
-    end
-    if entry.predictions then entry.predictions.dirty = true; GUF.UpdatePredictionBars(entry) end
-    state.presentationWriting = nil
 end
-
 local function hide(state, region)
     if not region or not region.SetAlpha or region.goodUnitFramesOwned or state.preserved[region] then return end
     state.hidden[region] = true
@@ -1147,19 +1113,19 @@ local function hideTextures(state, owner, keep)
 end
 
 local function create(entry)
-    local container = entry.frame.PlayerFrameContainer or entry.frame.TargetFrameContainer or entry.frame
-    local portrait = container.PlayerPortrait or container.Portrait or entry.frame.portrait or entry.frame.Portrait
+    local container = entry.frame.PlayerFrameContainer or entry.frame.TargetFrameContainer or entry.frame.PetFrameContainer or entry.frame
+    local portrait = entry.portrait or container.PlayerPortrait or container.Portrait or entry.frame.portrait or entry.frame.Portrait
         or _G[entry.frame:GetName() .. "Portrait"]
     if not portrait or not entry.health or not entry.power then return end
     local state = { unit = entry.unit, regions = {}, masks = {}, hidden = {}, preserved = {}, container = container, portrait = portrait,
-        playerRefinement = entry.unit == "player", refinedHousing = entry.unit == "player" or entry.unit == "target" }
+        playerRefinement = entry.unit ~= "target", refinedHousing = GUF.IsManagedUnit(entry.unit) }
     entry.artisticLayout = state
     for _, region in pairs(entry.regions.resource) do state.preserved[region] = true end
     state.background, state.ornaments, state.badgeLayer = layer(entry, 0), layer(entry, 5), layer(entry, 8)
     -- Retail Health geometry may become restricted on every class. Keep the
     -- native bars in place and render Artistic in owned hosts. Resource rows
     -- still require their actual class/spec/data eligibility independently.
-    if entry.unit == "target" or entry.unit == "player"
+    if entry.unit == "pet" or entry.unit == "target" or entry.unit == "player"
         and (GUF.isRetail or GUF.UsesSegmentedResources("player")) then
         state.renderBars = {}
         for _, kind in ipairs({ "health", "power" }) do
@@ -1247,16 +1213,16 @@ local function create(entry)
     if entry.unit == "target" then
         for _, kind in ipairs({ "health", "power" }) do
             local native = entry[kind]
-            GUF.NativeProperties.HookScript("ArtisticLayout:script:1", native, "OnShow", function() GUF.RefreshArtisticBarPresentation(entry) end)
+            GUF.NativeProperties.HookScript("ArtisticLayout:script:1", native, "OnShow", function() queuePresentation(entry) end)
             if kind == "power" then
-                GUF.NativeProperties.HookScript("ArtisticLayout:script:2", native, "OnHide", function() GUF.RefreshArtisticBarPresentation(entry) end)
+                GUF.NativeProperties.HookScript("ArtisticLayout:script:2", native, "OnHide", function() queuePresentation(entry) end)
             end
             GUF.NativeProperties.Hook("ArtisticLayout:10", native, "SetFrameLevel", function() GUF.LayoutArtisticRenderedLayers(entry) end)
         end
         GUF.NativeProperties.Hook("ArtisticLayout:11", entry.frame, "SetFrameLevel", function() GUF.LayoutArtisticRenderedLayers(entry) end)
         for _, method in ipairs({ "Update", "CheckClassification" }) do
             if type(entry.frame[method]) == "function" then
-                GUF.NativeProperties.Hook("ArtisticLayout:12", entry.frame, method, function() GUF.RefreshArtisticBarPresentation(entry) end)
+                GUF.NativeProperties.Hook("ArtisticLayout:12", entry.frame, method, function() queuePresentation(entry) end)
             end
         end
     end
@@ -1447,9 +1413,10 @@ function GUF.SyncArtisticPowerLayout(entry, force, maximum)
     GUF.LayoutBarDesign(entry)
     entry.layoutWriting, GUF.geometryWriting = writing, geometryWriting
     if not force then
-        GUF.UpdateBarText(entry, "health")
-        GUF.UpdateBarText(entry, "power")
-        GUF.UpdatePredictionBars(entry)
+        -- Never enter text construction inside a bar update. A first
+        -- apply will position its fields in the normal text stage.
+        GUF.QueueUnitRefresh(entry, "health")
+        GUF.QueueUnitRefresh(entry, "power")
         GUF.PositionCastBar(entry)
     end
 end
@@ -1546,7 +1513,7 @@ function GUF.SetArtisticRoleIcon(icon, role, frame)
     end
 end
 
-function GUF.UpdateArtisticState(entry)
+function GUF.UpdateArtisticState(entry, refreshPortrait)
     local state, cfg = entry.artisticLayout, GUF.Runtime.Settings("layout", entry).frames[entry.unit]
     if not state or not state.active then return end
     if entry.unit == "player" and not entry.configurationPreview then
@@ -1564,9 +1531,8 @@ function GUF.UpdateArtisticState(entry)
     for _, frame in pairs(state.badges) do frame:Hide() end
     local unit = entry.frame.unit or entry.unit
     GUF.SyncArtisticPowerLayout(entry)
-    GUF.UpdateArtisticPortrait(entry)
+    if refreshPortrait ~= false then GUF.UpdateArtisticPortrait(entry) end
     GUF.LayoutDesignLevel(entry)
-    GUF.UpdateArtisticResources(entry)
     if not yes(UnitExists(unit)) then
         for _, item in ipairs(state.dragon) do item.region:Hide() end
         return
@@ -1580,7 +1546,7 @@ function GUF.UpdateArtisticState(entry)
     local levelDiameter = 30
     local levelX = resourceLane and -16 or outerX
     local level = UnitLevel(unit)
-    if entry.unit ~= "player" and entry.unit ~= "target" and number(level) then
+    if not GUF.IsManagedUnit(entry.unit) and number(level) then
         badge(entry, "level", "level", levelX, lowerY, levelDiameter,
             level < 0 and "Interface\\TargetingFrame\\UI-TargetingFrame-Skull" or nil, nil,
             level >= 0 and tostring(level) or nil)
@@ -1763,11 +1729,13 @@ function GUF.ApplyArtisticLayout(entry)
         end
         -- Keep Blizzard formatting while anchoring outer labels at their own
         -- edges, so a longer right-hand value extends into the bar toward left.
-        local seen = {}
-        for _, text in pairs(GUF.NativeTexts(entry, "health")) do
-            if not seen[text] then
-                seen[text] = true
-                ownNativeHealthText(entry, state, text)
+        if not GUF.PresentationFrameSettings(entry).text.health.fieldLayout then
+            local seen = {}
+            for _, text in pairs(GUF.NativeTexts(entry, "health")) do
+                if not seen[text] then
+                    seen[text] = true
+                    ownNativeHealthText(entry, state, text)
+                end
             end
         end
         state.housing:ClearAllPoints()
@@ -1829,11 +1797,8 @@ function GUF.FinalizeArtisticLayout(entry)
     GUF.UpdateArtisticState(entry)
 end
 
-function GUF.UpdateArtisticStates()
+function GUF.RefreshClassOptions()
     if not GUF.db then return end
-    for _, entry in pairs(GUF.frames) do GUF.UpdateArtisticState(entry) end
-    -- Reuse the existing state refresh if this client changes class without
-    -- reloading. The renderer reads the current class; refresh cached cards too.
     local class = GUF.PlayerDesignClass()
     if class ~= GUF.portraitClass then
         GUF.portraitClass = class
@@ -1865,9 +1830,11 @@ local function needsArtisticRefresh(entry, region, geometry)
 end
 
 function GUF.RefreshArtisticNativeGeometry(entry, region, geometry)
-    if GUF.RestoreArtisticBarGeometry(entry, region) then return true end
-    local retry = needsArtisticRefresh(entry, region, geometry)
     local state = entry.artisticLayout
+    if not state then return false end
+    if state.active and (region == entry.frame or state.barGeometry and state.barGeometry[region])
+        and GUF.RestoreArtisticBarGeometry(entry, region) then return true end
+    local retry = needsArtisticRefresh(entry, region, geometry)
     return false, retry, retry and state and not state.active and "cleanup" or nil
 end
 

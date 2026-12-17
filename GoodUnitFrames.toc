@@ -2,7 +2,7 @@
 ## Title: Good Unit Frames
 ## Notes: Customize Blizzard unit frames for Warcraft Forever and World of Warcraft Retail.
 ## Author: Druid Whims
-## Version: 1.1.1
+## Version: 1.1.2
 ## SavedVariables: GoodUnitFramesProfiles
 ## Category: Unit Frames
 
@@ -21,6 +21,7 @@ core\LayoutRegistry.lua
 core\LayoutTransitions.lua
 core\Runtime.lua
 core\Updates.lua
+core\Performance.lua
 core\PresentationContext.lua
 layouts\Blizzard.lua
 layouts\Artistic.lua
@@ -83,6 +84,7 @@ modules\Specimens.lua
 layouts\ArtisticPresentation.lua
 layouts\ArtisticFeatures.lua
 layouts\BlizzardPresentation.lua
+layouts\BlizzardPet.lua
 layouts\FlatPresentation.lua
 modules\Threat.lua
 options\Controls.lua
@@ -113,4 +115,5 @@ options\pages\Indicators.lua
 options\TextBuilder.lua
 options\pages\Text.lua
 core\RuntimeBindings.lua
+core\UnitEvents.lua
 core\Core.lua

@@ -47,15 +47,15 @@ function GUF.PrepareAutomaticIndicators(entry)
     state.automaticHooks = state.automaticHooks or {}
     local function observe(region)
         if not region or state.automaticHooks[region] then return end
-        local function refresh()
-            if state.active and not state.automaticWriting and not entry.layoutWriting then
-                GUF.UpdateAutomaticIndicators(entry)
-            end
-        end
+        local function skip() return not state.active or state.automaticWriting or entry.layoutWriting end
+        local function refresh() GUF.QueueUnitRefresh(entry, "automatic") end
         for _, method in ipairs({ "Show", "Hide", "SetShown", "SetAlpha", "SetTexture", "SetAtlas", "SetTexCoord" }) do
-            if type(region[method]) == "function" then GUF.NativeProperties.Hook("AutomaticIndicators:1", region, method, refresh) end
+            if type(region[method]) == "function" then GUF.NativeProperties.Hook("AutomaticIndicators:1", region, method, refresh, skip) end
         end
-        if region.HookScript then GUF.NativeProperties.HookScript("AutomaticIndicators:script:1", region, "OnShow", refresh); GUF.NativeProperties.HookScript("AutomaticIndicators:script:2", region, "OnHide", refresh) end
+        if region.HookScript then
+            GUF.NativeProperties.HookScript("AutomaticIndicators:script:1", region, "OnShow", refresh, skip)
+            GUF.NativeProperties.HookScript("AutomaticIndicators:script:2", region, "OnHide", refresh, skip)
+        end
         state.automaticHooks[region] = true
     end
     for _, source in pairs(GUF.AutomaticIndicatorSources(entry)) do

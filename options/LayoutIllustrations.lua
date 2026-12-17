@@ -273,7 +273,7 @@ end
 -- captured native geometry rather than an old targeting-frame sprite or guessed
 -- retail coordinates. No live bar amounts, ranges, alpha or scripts are copied;
 -- stock specimen RGB uses only public components from captured presentation.
-function UI.BlizzardLayoutIllustration(parent, illustration, unit, specimen)
+function UI.BlizzardLayoutIllustration(parent, illustration, unit, specimen, live)
     local native = GUF.frames[unit or "player"]
     if not native then return illustration end
     local settled = targetGeometry(native, illustration and illustration.settledGeometry or {})
@@ -405,18 +405,18 @@ function UI.BlizzardLayoutIllustration(parent, illustration, unit, specimen)
                 end
             end
         end
-        local container = native.frame.PlayerFrameContainer or native.frame.TargetFrameContainer or native.frame
+        local container = native.frame.PlayerFrameContainer or native.frame.TargetFrameContainer or native.frame.PetFrameContainer or native.frame
         illustration.frameTexture = art(container.FrameTexture or native.frame.FrameTexture
             or native.frame.Texture or _G[native.frame:GetName() .. "Texture"])
         if native.nameBackground then illustration.nameArea = owner(native.nameBackground) end
         illustration.levelCircle = art(native.main.LevelBackgroundCircle, 2)
         illustration.portraitCorner = art(native.context.PlayerPortraitCornerIcon, 2)
-        local portrait = container.PlayerPortrait or container.Portrait or native.frame.portrait or native.frame.Portrait
+        local portrait = native.portrait or container.PlayerPortrait or container.Portrait or native.frame.portrait or native.frame.Portrait
             or _G[native.frame:GetName() .. "Portrait"]
         if portrait then
             local face = frame:CreateTexture(nil, "ARTWORK")
             face.goodUnitFramesOwned = true; position(portrait, face)
-            SetPortraitTexture(face, "player")
+            SetPortraitTexture(face, live and specimen.unit or "player")
             local mask = frame:CreateMaskTexture(nil, "ARTWORK")
             mask.goodUnitFramesOwned = true
             mask:SetTexture("Interface\\CharacterFrame\\TempPortraitAlphaMask", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
@@ -439,6 +439,7 @@ function UI.BlizzardLayoutIllustration(parent, illustration, unit, specimen)
                 if original and original.shadow then copy:SetShadowColor(unpack(original.shadow)) end
                 if original and original.shadowOffset then copy:SetShadowOffset(unpack(original.shadowOffset)) end
             end
+            if live then sample = nil end
             copy:SetText(sample); copy:SetTextColor(unpack(color or { 1, 1, 1 }))
             return copy
         end
@@ -469,7 +470,8 @@ function UI.BlizzardLayoutIllustration(parent, illustration, unit, specimen)
                 fill.goodUnitFramesOwned = true
                 texture(source:GetStatusBarTexture(), fill, native.barStyles and native.barStyles[kind], true)
                 illustration.fills[kind] = fill
-                bar:SetStatusBarTexture(fill); bar:SetMinMaxValues(0, 100); bar:SetValue(100)
+                bar:SetStatusBarTexture(fill)
+                if not live then bar:SetMinMaxValues(0, 100); bar:SetValue(100) end
                 bar:SetStatusBarColor(1, 1, 1)
                 -- Stock chrome supplies the bar wells. The shared renderer's
                 -- rectangular backing paints over the portrait's shaped join.
@@ -624,14 +626,18 @@ function UI.BlizzardLayoutIllustration(parent, illustration, unit, specimen)
     local width, height = native.original.width, native.original.height
     if not publicNumber(width) or not publicNumber(height) then return illustration end
     frame:SetSize(width, height)
-    levelTexts(illustration, native, GUF.PreviewPlayerLevel())
+    if not live then levelTexts(illustration, native, GUF.PreviewPlayerLevel()) end
     if not specimen then
         frame:SetScale(math.max(.1, math.min(1, (parent:GetWidth() - 12) / width, (parent:GetHeight() - 4) / height)))
         frame:ClearAllPoints(); frame:SetPoint("CENTER", parent)
     end
-    frame:Show()
+    if not live then frame:Show() end
     return illustration
 end
+
+-- Shared public chrome/anchor construction. Live consumers provide owned
+-- primitives and bind unit APIs themselves; sample consumers use synthetic data.
+GUF.BuildBlizzardPresentation = UI.BlizzardLayoutIllustration
 
 -- Subject changes classification artwork only. The installed client's captured
 -- geometry remains authoritative; upstream templates can differ from this beta.
@@ -683,9 +689,10 @@ local function stockIndicators(presentation, entry, options)
     local states = options.states or {}
     local grouped = options.group == "party" or options.group == "raid"
     local enabledIndicators = options.enabledIndicators
-    local visible = { combat = states.combat, resting = entry.unit == "player" and states.resting,
+    local visible = { combat = states.combat, resting = (entry.unit == "player" or entry.unit == "pet") and states.resting,
         pvp = states.pvp or enabledIndicators, leader = grouped or enabledIndicators,
         loot = grouped or enabledIndicators, role = grouped or enabledIndicators, raid = grouped }
+    if entry.unit == "pet" then visible.leader, visible.loot, visible.role = false, false, false end
     for _, kind in ipairs({ "combat", "resting", "pvpBackground", "pvp", "leader", "loot", "role", "raid" }) do
         local key = kind == "pvpBackground" and "pvp" or kind
         local badge = GUF.Presentation.Role(entry, "indicator:" .. key)
@@ -820,9 +827,10 @@ end
 -- Blizzard owns its specimen construction and presentation. Shared sample data
 -- is public; native sources supply cosmetic metadata, never live amounts.
 function UI.RenderBlizzardSpecimen(entry, options)
-    local native = GUF.frames[entry.unit]
+    local sourceUnit = entry.unit == "pet" and "player" or entry.unit
+    local native = GUF.frames[sourceUnit]
     if not native then return end
-    local presentation = UI.BlizzardLayoutIllustration(entry.frame:GetParent(), entry.blizzardPresentation, entry.unit, entry)
+    local presentation = UI.BlizzardLayoutIllustration(entry.frame:GetParent(), entry.blizzardPresentation, sourceUnit, entry)
     if not presentation then return end
     entry.blizzardPresentation = presentation
     local state, cfg, data = entry.specimenState, GUF.PresentationFrameSettings(entry), entry.previewData
@@ -1055,25 +1063,32 @@ function GUF.ShowDiagnosticReport(title, report)
     if not dialog then
         dialog = CreateFrame("Frame", nil, UIParent, "BasicFrameTemplateWithInset")
         dialog.goodUnitFramesOwned = true
+        dialog:Hide()
         dialog:SetSize(760, 420); dialog:SetPoint("CENTER"); dialog:SetFrameStrata("FULLSCREEN_DIALOG")
         dialog:SetClampedToScreen(true)
-        local scroll = CreateFrame("ScrollFrame", nil, dialog, "UIPanelScrollFrameTemplate")
+        local scroll = CreateFrame("ScrollFrame", nil, dialog, "ScrollFrameTemplate")
         scroll.goodUnitFramesOwned = true
         scroll:SetPoint("TOPLEFT", 12, -32); scroll:SetPoint("BOTTOMRIGHT", -30, 12)
         local edit = CreateFrame("EditBox", nil, scroll)
         edit.goodUnitFramesOwned = true
         edit:SetMultiLine(true); edit:SetAutoFocus(false); edit:SetFontObject(ChatFontNormal)
-        edit:SetWidth(704); edit:SetMaxLetters(0)
+        edit:SetWidth(704)
         edit:SetScript("OnEscapePressed", function() dialog:Hide() end)
         dialog:SetScript("OnHide", function() edit:ClearFocus() end)
         scroll:SetScrollChild(edit)
         dialog.edit, dialog.scroll = edit, scroll
         UI.previewReportDialog = dialog
     end
-    dialog.TitleText:SetText(title .. " (Ctrl+A, Ctrl+C)")
+    local heading = dialog.TitleContainer and dialog.TitleContainer.TitleText or dialog.TitleText
+    if heading then heading:SetText(title .. " (Ctrl+A, Ctrl+C)") end
     local _, breaks = report:gsub("\n", "")
     dialog.edit:SetHeight(math.max(340, (breaks + 1) * 28))
-    dialog.edit:SetText(report); dialog:Show(); dialog.scroll:SetVerticalScroll(0)
+    dialog.edit:SetMaxLetters(#report + 1)
+    dialog.edit:SetText(report)
+    dialog.edit:SetCursorPosition(0)
+    dialog:Show()
     dialog.edit:SetFocus(); dialog.edit:HighlightText()
+    dialog.scroll:SetVerticalScroll(0)
+    return dialog:IsVisible() and dialog.edit:GetNumLetters() > 0
 end
 
